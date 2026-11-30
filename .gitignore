@@ -20,3 +20,8 @@ venv/
 .vscode/
 issue.md
 *.tmp
+secrets.env
+.miner_key
+runner.log
+runner.lock
+STOP
