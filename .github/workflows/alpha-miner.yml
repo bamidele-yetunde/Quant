@@ -4,8 +4,8 @@ name: alpha-miner
 # GitHub disabled alpha-factory on 2026-11-24 for running nonstop; this must never become 24/7 again.
 on:
   schedule:
-    - cron: "0 7 * * *"    # 08:00 Lagos
-    - cron: "0 13 * * *"   # 14:00 Lagos
+    - cron: "11 7 * * *"   # 08:11 Lagos (off the hour: GitHub skips more on-the-hour runs)
+    - cron: "11 13 * * *"  # 14:11 Lagos
   workflow_dispatch:
 
 permissions:
@@ -60,6 +60,7 @@ jobs:
         run: python miner.py
 
       - name: Post new winners as an issue
+        continue-on-error: true
         if: always() && steps.restore.outcome == 'success'
         run: |
           python miner.py issue > issue.md
