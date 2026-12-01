@@ -1,12 +1,22 @@
 name: alpha-miner
 
-# 12 hours a day (user, 2026-11-30): 08:00-20:00 Lagos, two runs of about 5.5 hours, no self-restart chain.
+# 12 hours a day (user, 2026-11-30/12-01): 08:00-20:00 Lagos (07:00-19:00 UTC), no self-restart chain.
 # GitHub disabled alpha-factory on 2026-11-24 for running nonstop; this must never become 24/7 again.
+# Two slots (GitHub caps a job at 6 h). Each run mines until the end of its slot, whenever it starts:
+#   morning slot ends 14:00 Lagos, afternoon slot ends 20:00 Lagos. The :41 crons are backups for
+#   starts GitHub skips; if the slot is already covered they find too little time left and do nothing.
 on:
   schedule:
-    - cron: "11 7 * * *"   # 08:11 Lagos (off the hour: GitHub skips more on-the-hour runs)
-    - cron: "11 13 * * *"  # 14:11 Lagos
+    - cron: "5 7 * * *"    # 08:05 Lagos  - morning slot
+    - cron: "41 7 * * *"   # 08:41 Lagos  - backup
+    - cron: "5 13 * * *"   # 14:05 Lagos  - afternoon slot
+    - cron: "41 13 * * *"  # 14:41 Lagos  - backup
   workflow_dispatch:
+    inputs:
+      minutes:
+        description: "Mine this many minutes (blank = until the end of the current slot; outside 08:00-20:00 Lagos it does nothing)"
+        required: false
+        default: ""
 
 permissions:
   contents: write   # commit miner_state.enc
@@ -19,14 +29,13 @@ concurrency:
 jobs:
   mine:
     runs-on: ubuntu-latest
-    timeout-minutes: 350
+    timeout-minutes: 358
     env:
       BRAIN_EMAIL: ${{ secrets.BRAIN_EMAIL }}
       BRAIN_PASSWORD: ${{ secrets.BRAIN_PASSWORD }}
       MINER_STATE_KEY: ${{ secrets.MINER_STATE_KEY }}
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-      MINER_MINUTES: '320'
       MINER_MAX_SIMS_PER_DAY: ${{ vars.MINER_MAX_SIMS_PER_DAY || '5000' }}
       MINER_TELEGRAM: ${{ vars.MINER_TELEGRAM || 'all' }}
       MINER_SCOPES: ${{ vars.MINER_SCOPES }}
@@ -34,17 +43,45 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       PYTHONUNBUFFERED: "1"
     steps:
+      - name: Plan run length
+        id: plan
+        env:
+          FORCE_MINUTES: ${{ github.event.inputs.minutes }}
+        run: |
+          now=$(date -u +%s)
+          day=$(date -u +%Y-%m-%d)
+          mid=$(date -u -d "$day 13:00" +%s)     # 14:00 Lagos: end of the morning slot
+          end=$(date -u -d "$day 19:00" +%s)     # 20:00 Lagos: end of the day
+          start=$(date -u -d "$day 07:00" +%s)   # 08:00 Lagos
+          if [ -n "$FORCE_MINUTES" ]; then
+            m=$FORCE_MINUTES
+          elif [ "$now" -lt "$start" ] || [ "$now" -ge "$end" ]; then
+            m=0
+          elif [ "$now" -lt "$mid" ]; then
+            m=$(( (mid - now) / 60 - 8 ))        # leave time to save state before the slot ends
+          else
+            m=$(( (end - now) / 60 - 8 ))
+          fi
+          [ "$m" -gt 340 ] && m=340                # GitHub's 6-hour job limit
+          [ "$m" -lt 20 ] && m=0                   # slot already covered or nearly over
+          echo "minutes=$m" >> "$GITHUB_OUTPUT"
+          echo "Mining for $m minutes"
+
       - uses: actions/checkout@v4
+        if: steps.plan.outputs.minutes != '0'
 
       - uses: actions/setup-python@v5
+        if: steps.plan.outputs.minutes != '0'
         with:
           python-version: "3.12"
           cache: pip
 
       - name: Install dependencies
+        if: steps.plan.outputs.minutes != '0'
         run: pip install -r requirements.txt
 
       - name: Check secrets
+        if: steps.plan.outputs.minutes != '0'
         run: |
           missing=""
           for s in BRAIN_EMAIL BRAIN_PASSWORD MINER_STATE_KEY; do
@@ -53,10 +90,14 @@ jobs:
           if [ -n "$missing" ]; then echo "::error::Missing repository secrets:$missing"; exit 1; fi
 
       - name: Restore encrypted state
+        if: steps.plan.outputs.minutes != '0'
         id: restore
         run: python vault.py unpack
 
       - name: Mine
+        if: steps.restore.outcome == 'success'
+        env:
+          MINER_MINUTES: ${{ steps.plan.outputs.minutes }}
         run: python miner.py
 
       - name: Post new winners as an issue
