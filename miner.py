@@ -686,8 +686,21 @@ class Miner:
                          dataset=f["dataset"], category=f["category"], x=x, w=t["w"], sign=1,
                          unitfree=unitfree, idea=f["id"])
 
+    def bad_operators(self) -> set[str]:
+        """Operators BRAIN said this account can't use ("inaccessible or unknown operator"; Nike's Gold account,
+        2026-12-01: ts_max, ts_skewness). Seeds using them are skipped instead of failing in every scope."""
+        bad = set()
+        for r in self.tried.values():
+            m = re.search(r'inaccessible or unknown operator "([A-Za-z_0-9]+)"', r.get("error") or "")
+            if m:
+                bad.add(m.group(1))
+        return bad
+
     def seed_specs(self):
+        bad = self.bad_operators()
         for seed in self.seeds:
+            if any(re.search(rf"{op}\s*\(", seed["expr"]) for op in bad):
+                continue
             cat = seed.get("category", "other")
             neuts, decay = category_settings(cat)
             for sid in self.scopes:
