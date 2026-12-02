@@ -773,11 +773,14 @@ class Miner:
         return specs
 
     def candidates(self):
-        """Every screen, in search order: seeds, combinations, then templates pass by pass."""
+        """Every screen, in search order: seeds, template pass 1 over every field, combinations, later passes.
+        2026-12-02: combos moved after pass 1. They are built from old near misses, and on 12-02 all 11
+        combo winners were copies (corr 0.77-0.95) of alphas already submitted; new fields come first."""
         yield from self.seed_specs()
-        yield from self.combo_specs()
         passes = sorted({t["pass"] for t in TEMPLATES.values()})
         for p in passes:
+            if p == 2:
+                yield from self.combo_specs()
             names = [n for n, t in TEMPLATES.items() if t["pass"] == p]
             for fid in self.order:
                 for tname in names:
