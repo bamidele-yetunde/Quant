@@ -1,0 +1,2 @@
+Changed by the scheduled starter to begin a mining run (see .github/workflows/miner.yml).
+2026-12-02T13:40:00Z setup
