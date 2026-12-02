@@ -1,33 +1,28 @@
 name: alpha-miner
 
-# 12 hours a day (user, 2026-11-30/12-01): 08:00-20:00 Lagos (07:00-19:00 UTC), no self-restart chain.
+# 12 hours a day (user, 2026-11-30, confirmed 2026-12-02): mines 08:00-20:00 Lagos (07:00-19:00 UTC).
 # GitHub disabled alpha-factory on 2026-11-24 for running nonstop; this must never become 24/7 again.
-# Two slots (GitHub caps a job at 6 h). Each run mines until the end of its slot, whenever it starts:
-#   morning slot ends 14:00 Lagos, afternoon slot ends 20:00 Lagos. The :41 crons are backups for
-#   starts GitHub skips; if the slot is already covered they find too little time left and do nothing.
+# Self-start (restored 2026-12-02, as in the original build): each run mines up to ~5.7 h (GitHub's 6 h
+# job cap), saves, then starts the next run - but only while it is before 20:00 Lagos, so the chain
+# stops every evening. The crons start the morning and restart the chain if it ever breaks; a run that
+# finds too little of the day left does nothing and does not chain.
 on:
   schedule:
-    - cron: "5 7 * * *"    # 08:05 Lagos  - morning slot
-    - cron: "41 7 * * *"   # 08:41 Lagos  - backup
-    - cron: "5 13 * * *"   # 14:05 Lagos  - afternoon slot
-    - cron: "41 13 * * *"  # 14:41 Lagos  - backup
-  # Starter (2026-12-02): GitHub's scheduler stopped firing for this repo after 2026-11-25, so a Claude
-  # cloud scheduled task pushes a one-line change to .github/run-request.txt at 08:05 and 14:05 Lagos.
-  # It may push to main or to a claude/run-request-* branch; either way the run mines main's code and
-  # saves to main. The clock check below still limits mining to 08:00-20:00 Lagos.
-  push:
-    branches: [main, "claude/run-request*"]
-    paths: [".github/run-request.txt"]
+    - cron: "5 7 * * *"    # 08:05 Lagos  - morning start
+    - cron: "41 7 * * *"   # 08:41 Lagos  - backup if GitHub skips the 08:05
+    - cron: "5 13 * * *"   # 14:05 Lagos  - safety net if the chain broke
+    - cron: "41 13 * * *"  # 14:41 Lagos  - safety net
   workflow_dispatch:
     inputs:
       minutes:
-        description: "Mine this many minutes (blank = until the end of the current slot; outside 08:00-20:00 Lagos it does nothing)"
+        description: "Mine this many minutes (blank = until 20:00 Lagos, at most ~5.7 h; outside 08:00-20:00 Lagos it does nothing)"
         required: false
         default: ""
 
 permissions:
   contents: write   # commit miner_state.enc
   issues: write     # winner notifications
+  actions: write    # start the next run in the day's chain
 
 concurrency:
   group: alpha-miner
@@ -57,20 +52,17 @@ jobs:
         run: |
           now=$(date -u +%s)
           day=$(date -u +%Y-%m-%d)
-          mid=$(date -u -d "$day 13:00" +%s)     # 14:00 Lagos: end of the morning slot
-          end=$(date -u -d "$day 19:00" +%s)     # 20:00 Lagos: end of the day
           start=$(date -u -d "$day 07:00" +%s)   # 08:00 Lagos
+          end=$(date -u -d "$day 19:00" +%s)     # 20:00 Lagos: end of the day
           if [ -n "$FORCE_MINUTES" ]; then
             m=$FORCE_MINUTES
           elif [ "$now" -lt "$start" ] || [ "$now" -ge "$end" ]; then
             m=0
-          elif [ "$now" -lt "$mid" ]; then
-            m=$(( (mid - now) / 60 - 8 ))        # leave time to save state before the slot ends
           else
-            m=$(( (end - now) / 60 - 8 ))
+            m=$(( (end - now) / 60 - 8 ))        # leave time to save state before 20:00
           fi
           [ "$m" -gt 340 ] && m=340                # GitHub's 6-hour job limit
-          [ "$m" -lt 20 ] && m=0                   # slot already covered or nearly over
+          [ "$m" -lt 20 ] && m=0                   # day (nearly) over: do nothing, don't chain
           echo "minutes=$m" >> "$GITHUB_OUTPUT"
           echo "Mining for $m minutes"
 
@@ -140,3 +132,14 @@ jobs:
       - name: Notify stopped
         if: cancelled()
         run: python notify.py stopped "$RUN_URL"
+
+      - name: Start the next run (until 20:00 Lagos)
+        if: success() && steps.plan.outputs.minutes != '0' && vars.MINER_CHAIN != 'off'
+        run: |
+          left=$(( ( $(date -u -d "$(date -u +%Y-%m-%d) 19:00" +%s) - $(date -u +%s) ) / 60 ))
+          if [ "$left" -ge 30 ]; then
+            gh workflow run miner.yml --ref main
+            echo "next run started ($left minutes of the day left)"
+          else
+            echo "day over: no next run until tomorrow morning"
+          fi
