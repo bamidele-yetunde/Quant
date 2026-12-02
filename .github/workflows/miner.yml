@@ -7,6 +7,10 @@ name: alpha-miner
 # stops every evening. The crons start the morning and restart the chain if it ever breaks; a run that
 # finds too little of the day left does nothing and does not chain.
 on:
+  # Morning start (user, 2026-12-02): a Claude cloud routine pushes a commit to branch "kick" at 08:15 Lagos
+  # (it may push but not dispatch: 403; GitHub's schedule doesn't fire on this account). Checkout uses main.
+  push:
+    branches: [kick]
   schedule:
     - cron: "5 7 * * *"    # 08:05 Lagos  - morning start
     - cron: "41 7 * * *"   # 08:41 Lagos  - backup if GitHub skips the 08:05
