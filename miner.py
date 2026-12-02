@@ -48,6 +48,10 @@ RECHECK_HOURS = 2          # re-check the whole ready list this often (and right
 SUBMITTABLE_MAX = 8        # alphas listed in the "✅ Submittable right now" message
 
 SCREEN_SHARPE = 1.0        # |Sharpe| needed to open a tuning family
+# combos (rank(A) + rank(B) of near misses from different datasets) produced most winners so far
+COMBO_MIN_SHARPE = 0.9
+COMBO_PER_DATASET = 8
+COMBO_PAIRS = 400
 GATE_TOP_N = 3             # best variants of a finished family that go through the gates
 CONCURRENCY = 3            # BRAIN's simulation concurrency limit
 MIN_COVERAGE = 0.30
@@ -92,6 +96,17 @@ TEMPLATES = {
                 "expr": "group_rank(-ts_arg_max({x}, {w}), industry)"},
     "volgate": {"pass": 1, "w": 66, "windows": [22, 126, 252],
                 "expr": "trade_when(volume > ts_mean(volume, 20), group_rank(ts_zscore({x}, {w}), industry), -1)"},
+    # 2026-12-02: idea types the first six don't cover (the first six had ~12k simulations and were drying up)
+    "pricecorr": {"pass": 1, "w": 66, "windows": [22, 126, 252],     # field moving against price
+                  "expr": "group_rank(-ts_corr({x}, close, {w}), industry)"},
+    "volcorr": {"pass": 1, "w": 66, "windows": [22, 126, 252],       # field moving with trading activity
+                "expr": "group_rank(ts_corr({x}, volume, {w}), industry)"},
+    "rankchg": {"pass": 1, "w": 66, "windows": [22, 126, 252],       # change in standing within the industry
+                "expr": "ts_delta(group_rank({x}, industry), {w})"},
+    "riskadj": {"pass": 1, "w": 66, "windows": [22, 126, 252],       # level per unit of recent volatility
+                "expr": "group_rank(group_rank({x}, subindustry)/(ts_std_dev(returns, {w}) + 0.001), subindustry)"},
+    "revcond": {"pass": 1, "w": 5, "windows": [3, 10, 22],           # short-term reversal, stronger where field is high
+                "expr": "group_rank({x}, industry) * group_rank(-ts_sum(returns, {w}), industry)"},
     "zscore": {"pass": 2, "w": 126, "windows": [66, 252, 504],
                "expr": "ts_zscore({x}, {w})"},
     "level": {"pass": 2, "w": None, "windows": [None],
@@ -720,7 +735,7 @@ class Miner:
             if r.get("error") or r.get("sharpe") is None or r.get("fitness") is None:
                 continue
             sh, fit = abs(r["sharpe"]), abs(r["fitness"])
-            if sh < SCREEN_SHARPE or not (0.5 <= fit < 1.0):
+            if sh < COMBO_MIN_SHARPE or not (0.4 <= fit < 1.0):
                 continue
             fails = set(B.failed_checks(r.get("checks", {})))
             if not fails or not fails <= SIGNAL_CHECKS:
@@ -735,7 +750,7 @@ class Miner:
             by_ds.setdefault(r.get("dataset") or "seed", []).append(r)
         pool = []
         for rs in by_ds.values():
-            pool.extend(sorted(rs, key=lambda r: -abs(r["fitness"]))[:5])
+            pool.extend(sorted(rs, key=lambda r: -abs(r["fitness"]))[:COMBO_PER_DATASET])
         pairs = []
         for i, a in enumerate(pool):
             for b in pool[i + 1:]:
@@ -743,9 +758,13 @@ class Miner:
                     pairs.append((abs(a["fitness"]) + abs(b["fitness"]), a, b))
         pairs.sort(key=lambda p: -p[0])
         specs = []
-        for _, a, b in pairs[:90]:
+        for _, a, b in pairs:
+            if len(specs) >= COMBO_PAIRS:
+                break
             ea = a["expr"] if a["sharpe"] > 0 else f"-({a['expr']})"
             eb = b["expr"] if b["sharpe"] > 0 else f"-({b['expr']})"
+            if (ea + eb).count("(") > 58:  # BRAIN refuses expressions with more than 64 operators
+                continue
             s = a["settings"]
             specs.append(make_spec("combo", f"rank({ea}) + rank({eb})", PRIMARY_SCOPE,
                                    max(s["decay"], b["settings"]["decay"]), s["neutralization"],
