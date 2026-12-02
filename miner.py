@@ -80,11 +80,13 @@ PRIMARY_SCOPE = "USA/1/TOP3000"
 # ------------------------------------------------------------------ templates
 # {x} = prepared field expression, {w} = lookback window.
 # "windows" are the three lookbacks tried when tuning (the screen uses "w").
+# Passes (2026-12-02, explore every dataset): pass 1 runs the five templates with the best hit rates
+# (volgate 10%, detrend 7%, avdiff 6%) or untested ideas over EVERY field before pass 2 starts.
 TEMPLATES = {
-    "revision": {"pass": 1, "w": 66, "windows": [22, 126, 252],
+    "revision": {"pass": 2, "w": 66, "windows": [22, 126, 252],
                  "expr": "group_rank(ts_delta({x}, {w})/(abs(ts_delay({x}, {w})) + 0.0001), industry)",
                  "unitfree": "group_rank(ts_delta({x}, {w})/abs(ts_delay({x}, {w})), industry)"},
-    "volnorm": {"pass": 1, "w": 66, "windows": [22, 126, 252],
+    "volnorm": {"pass": 2, "w": 66, "windows": [22, 126, 252],
                 "expr": "group_rank(ts_delta({x}, {w})/(ts_std_dev({x}, {w}) + 0.0001), subindustry)",
                 "unitfree": "group_rank(ts_delta({x}, {w})/ts_std_dev({x}, {w}), subindustry)"},
     "avdiff": {"pass": 1, "w": 66, "windows": [22, 126, 252],
@@ -92,28 +94,28 @@ TEMPLATES = {
     "detrend": {"pass": 1, "w": 126, "windows": [66, 252, 504],
                 "expr": "group_rank(ts_regression({x}, ts_step(1), {w}), industry)",
                 "unitfree": "group_rank(ts_regression(ts_zscore({x}, 252), ts_step(1), {w}), industry)"},
-    "recency": {"pass": 1, "w": 66, "windows": [22, 126, 252],
+    "recency": {"pass": 2, "w": 66, "windows": [22, 126, 252],
                 "expr": "group_rank(-ts_arg_max({x}, {w}), industry)"},
     "volgate": {"pass": 1, "w": 66, "windows": [22, 126, 252],
                 "expr": "trade_when(volume > ts_mean(volume, 20), group_rank(ts_zscore({x}, {w}), industry), -1)"},
     # 2026-12-02: idea types the first six don't cover (the first six had ~12k simulations and were drying up)
     "pricecorr": {"pass": 1, "w": 66, "windows": [22, 126, 252],     # field moving against price
                   "expr": "group_rank(-ts_corr({x}, close, {w}), industry)"},
-    "volcorr": {"pass": 1, "w": 66, "windows": [22, 126, 252],       # field moving with trading activity
+    "volcorr": {"pass": 2, "w": 66, "windows": [22, 126, 252],       # field moving with trading activity
                 "expr": "group_rank(ts_corr({x}, volume, {w}), industry)"},
-    "rankchg": {"pass": 1, "w": 66, "windows": [22, 126, 252],       # change in standing within the industry
+    "rankchg": {"pass": 2, "w": 66, "windows": [22, 126, 252],       # change in standing within the industry
                 "expr": "ts_delta(group_rank({x}, industry), {w})"},
-    "riskadj": {"pass": 1, "w": 66, "windows": [22, 126, 252],       # level per unit of recent volatility
+    "riskadj": {"pass": 2, "w": 66, "windows": [22, 126, 252],       # level per unit of recent volatility
                 "expr": "group_rank(group_rank({x}, subindustry)/(ts_std_dev(returns, {w}) + 0.001), subindustry)"},
     "revcond": {"pass": 1, "w": 5, "windows": [3, 10, 22],           # short-term reversal, stronger where field is high
                 "expr": "group_rank({x}, industry) * group_rank(-ts_sum(returns, {w}), industry)"},
-    "zscore": {"pass": 2, "w": 126, "windows": [66, 252, 504],
+    "zscore": {"pass": 3, "w": 126, "windows": [66, 252, 504],
                "expr": "ts_zscore({x}, {w})"},
-    "level": {"pass": 2, "w": None, "windows": [None],
+    "level": {"pass": 3, "w": None, "windows": [None],
               "expr": "group_rank({x}, subindustry)"},
-    "to_cap": {"pass": 2, "w": None, "windows": [None],
+    "to_cap": {"pass": 3, "w": None, "windows": [None],
                "expr": "group_rank({x}/cap, subindustry)"},
-    "tsrank": {"pass": 3, "w": 252, "windows": [66, 126, 504],
+    "tsrank": {"pass": 4, "w": 252, "windows": [66, 126, 504],
                "expr": "group_rank(ts_rank({x}, {w}), industry)"},
 }
 
@@ -603,19 +605,16 @@ class Miner:
         for a in self.submitted.values():
             for ds in {ds_of[f] for f in a["fields"] if f in ds_of}:
                 ds_count[ds] = ds_count.get(ds, 0) + 1
-        crowded = {ds for ds, n in ds_count.items() if n >= 4}
 
-        def bucket(fid):
-            if fid in self.submitted_fields:
-                return 2
-            return 1 if ds_of.get(fid) in crowded else 0
+        def bucket(fid):  # 2026-12-02: no longer parks whole "crowded" datasets at the end (it starved the
+            return 1 if fid in self.submitted_fields else 0  # big fundamental/analyst sets); exact fields only
 
         order = self.steer_by_yield(order, ds_of)
         self.order = sorted(order, key=bucket)  # sort is stable: keeps the interleaving
 
     def steer_by_yield(self, order: list[str], ds_of: dict[str, str]) -> list[str]:
-        """Re-interleave fields so datasets whose screens open families more often get up to 4 fields per
-        round (1 for the weakest). Rates are smoothed so a dataset with little history keeps a fair share."""
+        """Re-interleave fields so every dataset gets a turn each round (explore all of them); datasets whose
+        screens open families more often get one extra field per round. Rates are smoothed."""
         screens: dict[str, int] = {}
         hits: dict[str, int] = {}
         for r in self.tried.values():
@@ -629,7 +628,7 @@ class Miner:
             queues.setdefault(ds_of.get(fid, "?"), deque()).append(fid)
         rate = {ds: (hits.get(ds, 0) + 10 * prior) / (screens.get(ds, 0) + 10) for ds in queues}
         top = max(rate.values(), default=1) or 1
-        share = {ds: max(1, round(4 * r / top)) for ds, r in rate.items()}
+        share = {ds: 1 + (r >= 0.6 * top) for ds, r in rate.items()}
         out = []
         while queues:
             for ds in list(queues):

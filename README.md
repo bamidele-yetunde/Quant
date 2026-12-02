@@ -137,21 +137,21 @@ simulations of that one shape its new finds kept failing SELF_CORRELATION agains
 
 | Template | Pass | Expression | Idea |
 |---|---|---|---|
-| `revision` | 1 | `group_rank(ts_delta(x, w)/(abs(ts_delay(x, w)) + 0.0001), industry)` | Percentage revision. Analysts and fundamentals drift after revisions |
-| `volnorm` | 1 | `group_rank(ts_delta(x, w)/(ts_std_dev(x, w) + 0.0001), subindustry)` | Change measured in units of its own volatility |
+| `revision` | 2 | `group_rank(ts_delta(x, w)/(abs(ts_delay(x, w)) + 0.0001), industry)` | Percentage revision. Analysts and fundamentals drift after revisions |
+| `volnorm` | 2 | `group_rank(ts_delta(x, w)/(ts_std_dev(x, w) + 0.0001), subindustry)` | Change measured in units of its own volatility |
 | `avdiff` | 1 | `group_neutralize(ts_av_diff(x, w), subindustry)` | Distance from its own recent average |
 | `detrend` | 1 | `group_rank(ts_regression(x, ts_step(1), w), industry)` | Distance from its own linear trend |
-| `recency` | 1 | `group_rank(-ts_arg_max(x, w), industry)` | How recently `x` peaked. Fresh highs in estimates, news or sentiment lead price |
+| `recency` | 2 | `group_rank(-ts_arg_max(x, w), industry)` | How recently `x` peaked. Fresh highs in estimates, news or sentiment lead price |
 | `volgate` | 1 | `trade_when(volume > ts_mean(volume, 20), group_rank(ts_zscore(x, w), industry), -1)` | Re-trade only when volume confirms the market is reacting; hold otherwise |
 | `pricecorr` | 1 | `group_rank(-ts_corr(x, close, w), industry)` | Field moving against the stock's price (added 2026-12-02) |
-| `volcorr` | 1 | `group_rank(ts_corr(x, volume, w), industry)` | Field moving with trading activity (added 2026-12-02) |
-| `rankchg` | 1 | `ts_delta(group_rank(x, industry), w)` | Change in the company's standing within its industry (added 2026-12-02) |
-| `riskadj` | 1 | `group_rank(group_rank(x, subindustry)/(ts_std_dev(returns, w) + 0.001), subindustry)` | Field level per unit of recent volatility (added 2026-12-02) |
+| `volcorr` | 2 | `group_rank(ts_corr(x, volume, w), industry)` | Field moving with trading activity (added 2026-12-02) |
+| `rankchg` | 2 | `ts_delta(group_rank(x, industry), w)` | Change in the company's standing within its industry (added 2026-12-02) |
+| `riskadj` | 2 | `group_rank(group_rank(x, subindustry)/(ts_std_dev(returns, w) + 0.001), subindustry)` | Field level per unit of recent volatility (added 2026-12-02) |
 | `revcond` | 1 | `group_rank(x, industry) * group_rank(-ts_sum(returns, w), industry)` | Short-term reversal, stronger where the field is high (added 2026-12-02) |
-| `zscore` | 2 | `ts_zscore(x, w)` | How unusual is today's `x` for this stock? |
-| `level` | 2 | `group_rank(x, subindustry)` | Is `x` high compared with direct competitors? |
-| `to_cap` | 2 | `group_rank(x/cap, subindustry)` | Fundamental/analyst value per dollar of market cap (a "yield") |
-| `tsrank` | 3 | `group_rank(ts_rank(x, w), industry)` | Is `x` high versus its own history, compared with industry peers? |
+| `zscore` | 3 | `ts_zscore(x, w)` | How unusual is today's `x` for this stock? |
+| `level` | 3 | `group_rank(x, subindustry)` | Is `x` high compared with direct competitors? |
+| `to_cap` | 3 | `group_rank(x/cap, subindustry)` | Fundamental/analyst value per dollar of market cap (a "yield") |
+| `tsrank` | 4 | `group_rank(ts_rank(x, w), industry)` | Is `x` high versus its own history, compared with industry peers? |
 
 **Combinations of near misses.** At the start of every run the miner takes signals that came close (TOP3000, Delay 1, Sharpe ≥ 1, Fitness 0.5–1.0, failing only on signal strength, not using a field from a submitted alpha). It keeps the best per idea and the top 5 per dataset, then queues up to 90 pairs from different datasets as `rank(A) + rank(B)`. Their noise partly cancels, so a pair often clears Fitness 1.0 where neither signal does alone. Promising pairs are tuned like any other idea.
 
@@ -363,7 +363,7 @@ work from different copies of the progress and overwrite each other. Disable the
 | `MIN_FITNESS`, `MIN_STABILITY`, `MAX_BAD_YEARS`, `MIN_RECENT_SHARPE`, `MAX_CORRELATION` | top of `miner.py` | 1.0, 0.34, 1, 0.5, 0.7 | Strictness of the gates |
 | `TEMPLATES`, `CATEGORY_SETTINGS`, `tune_decays`, `TRAP_FIELDS` | `miner.py` | see file | The idea space being searched |
 | Seed ideas | `miner/seeds.json` (encrypted) | ~50 researched signals | Tried before the generic templates |
-| `MINER_SCOPES` | env / repository variable | `USA/1/TOP3000,USA/1/TOP1000,USA/0/TOP3000` (repository variable set to `USA/1/TOP3000,USA/1/TOP1000` on 2026-12-02: the other areas screened at under 1.5% promising vs 8% for TOP3000) | Search areas (region/delay/universe), interleaved |
+| `MINER_SCOPES` | env / repository variable | `USA/1/TOP3000,USA/1/TOP1000,USA/0/TOP3000` (repository variable set to `USA/1/TOP3000` on 2026-12-02 so new fields are screened ~4x faster; winners are still retried on TOP1000/TOP500/TOPSP500/TOP200) | Search areas (region/delay/universe), interleaved |
 
 ## 10. Limits, risks and rules
 
