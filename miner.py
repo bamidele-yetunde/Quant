@@ -45,7 +45,8 @@ MIN_RECENT_SHARPE = 0.5    # gate 3: Sharpe over the last 2 years
 MAX_CORRELATION = 0.7      # gate 4: daily-PnL correlation with submitted alphas
 SAME_IDEA_CORR = 0.6       # "same idea" / "near-copy" threshold for the Telegram headers
 RECHECK_HOURS = 2          # re-check the whole ready list this often (and right after you submit)
-SUBMITTABLE_MAX = 8        # alphas listed in the "✅ Submittable right now" message
+SUBMITTABLE_MAX = 8
+SPARES_MAX = 150           # earlier winners re-checked at the start of each run        # alphas listed in the "✅ Submittable right now" message
 
 SCREEN_SHARPE = 1.0        # |Sharpe| needed to open a tuning family
 # combos (rank(A) + rank(B) of near misses from different datasets) produced most winners so far
@@ -346,6 +347,8 @@ class Miner:
         self._recheck_thread: threading.Thread | None = None
         self._recheck_done: dict[str, list[str]] | None = None
         self.last_recheck = 0.0
+        self._spares_checked = False
+        self._spares: dict[str, dict] = {}
         self.brain: B.Brain | None = None
         if connect:
             self.brain = B.Brain(*B.credentials())
@@ -519,13 +522,45 @@ class Miner:
         self.gen = self.candidates()  # restarts the search order; finished work is skipped
 
     # ----------------------------------------------- ready-list re-checking
+    def spare_alphas(self) -> list[dict]:
+        """Earlier winners that are neither ready nor submitted: archived "same idea" copies and alphas
+        dropped after failing SELF_CORRELATION. Which alphas you've submitted changes over time, so some
+        of them pass again. Best Fitness first."""
+        have = {w["id"] for w in self.ready} | set(self.submitted)
+        by_alpha = {r["alpha"]: r for r in self.tried.values() if r.get("alpha")}
+        spares: dict[str, dict] = {}
+        for w in load_json(STATE_DIR / "same_idea.json", []):
+            if w.get("id") and w["id"] not in have:
+                spares[w["id"]] = w
+        for aid, info in self.sent.items():
+            r = by_alpha.get(aid)
+            if aid in have or aid in spares or not r:
+                continue
+            spares[aid] = {"id": aid, "key": r["key"], "family": r.get("family"), "idea": r.get("idea"),
+                           "kind": r.get("kind"), "scope": r["scope"], "settings": r["settings"],
+                           "expr": r["expr"], "sharpe": r.get("sharpe"), "fitness": r.get("fitness"),
+                           "turnover": r.get("turnover"), "returns": r.get("returns"),
+                           "drawdown": r.get("drawdown"), "margin": r.get("margin"), "stability": 1.0,
+                           "years": {}, "recent_sharpe": 0.0, "max_corr_submitted": 0.0, "max_corr_sent": 0.0,
+                           "relation": info.get("relation") or "", "related": None,
+                           "found": info.get("found") or utc_now(), "issued": True}
+        return sorted(spares.values(), key=lambda w: -(w.get("fitness") or 0))[:SPARES_MAX]
+
     def start_recheck(self) -> None:
         """Re-run BRAIN's official check on every ready alpha in a background thread.
-        Submitting one alpha makes its near-copies fail SELF_CORRELATION, so the list goes stale."""
-        if not self.ready or (self._recheck_thread and self._recheck_thread.is_alive()):
+        Submitting one alpha makes its near-copies fail SELF_CORRELATION, so the list goes stale.
+        The first re-check of each run also tries the spare alphas (earlier winners set aside)."""
+        if self._recheck_thread and self._recheck_thread.is_alive():
+            return
+        spares = [] if self._spares_checked else self.spare_alphas()
+        self._spares_checked = True
+        if not self.ready and not spares:
             return
         self.last_recheck = time.time()
-        ids = [w["id"] for w in self.ready]
+        self._spares = {w["id"]: w for w in spares}
+        if spares:
+            log(f"re-checking {len(spares)} earlier winners that were set aside; some may pass again")
+        ids = [w["id"] for w in self.ready] + list(self._spares)
 
         def job() -> None:
             out: dict[str, list[str]] = {}
@@ -549,6 +584,18 @@ class Miner:
         out, self._recheck_done = self._recheck_done, None
         if out is None:
             return
+        back = [w for a, w in self._spares.items() if out.get(a) == [] and a not in self.submitted]
+        self._spares = {}
+        if back:
+            for w in back:
+                w["relation"] = f"♻️ Passes again ({w.get('relation') or 'earlier winner'})"
+            self.ready.extend(back)
+            self.save_ready()
+            log(f"{len(back)} earlier winners pass BRAIN's check again and are back on the ready list")
+            if not self.pick.get("alpha"):
+                self.pick["last_try"] = 0  # choose today's pick on the next pass instead of within the hour
+                self.last_hourly = 0.0
+        out = {a: f for a, f in out.items() if a in {w["id"] for w in self.ready}}
         drop = {a for a, f in out.items() if f}
         for a in sorted(drop):
             log(f"{a} now fails {', '.join(out[a])}; dropped from the ready list")
