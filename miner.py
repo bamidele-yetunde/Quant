@@ -44,6 +44,7 @@ MAX_BAD_YEARS = 1          # gate 3: losing calendar years allowed
 MIN_RECENT_SHARPE = 0.5    # gate 3: Sharpe over the last 2 years
 MAX_CORRELATION = 0.7      # gate 4: daily-PnL correlation with submitted alphas
 SAME_IDEA_CORR = 0.6       # "same idea" / "near-copy" threshold for the Telegram headers
+REPEAT_CORR = 0.65         # a promising screen this close to a submitted/ready alpha is not tuned (2026-12-02)
 RECHECK_HOURS = 2          # re-check the whole ready list this often (and right after you submit)
 SUBMITTABLE_MAX = 8
 SPARES_MAX = 150           # earlier winners re-checked at the start of each run        # alphas listed in the "✅ Submittable right now" message
@@ -61,7 +62,7 @@ FIELDS_MAX_AGE_DAYS = 7
 IDLE_RECHECK_HOURS = 6
 STOP_MARGIN_MIN = 6        # stop starting simulations this long before the time limit
 LOG_KEEP_LINES = 5000
-SUB_UNIVERSES = ["TOP1000", "TOP500", "TOPSP500", "TOP200"]
+SUB_UNIVERSES = ["TOP1000"]  # 2026-12-02: TOP500/TOPSP500/TOP200 retries only produced copies of the parent
 SIGNAL_CHECKS = {"LOW_SHARPE", "LOW_FITNESS", "LOW_SUB_UNIVERSE_SHARPE", "LOW_2Y_SHARPE", "IS_LADDER_SHARPE"}
 PICK_REMINDER_HOUR_NY = 18
 
@@ -923,11 +924,35 @@ class Miner:
         promising = (rec["kind"] in ("screen", "seed", "combo") and not rec.get("error")
                      and abs(rec.get("sharpe") or 0) >= SCREEN_SHARPE)
         if promising:
-            self.open_family(rec)
+            rep_of = self.repeat_of(rec)
+            if rep_of:
+                other, c = rep_of
+                log(f"[{sid}] {rec['alpha']}: repeats {other} (corr {c:.2f}); not tuned, moving on")
+                self.fam_closed[rec["key"]] = "repeat"
+            else:
+                self.open_family(rec)
         self.record(rec)
         if rec.get("unit_issue") and rec["kind"] == "screen" and not rec.get("unitfree"):
             self.priority.append(spec)  # resolve() turns it into the unit-free form
         self.check_families()
+
+    def repeat_of(self, rec: dict) -> tuple[str, float] | None:
+        """Is this promising screen the same trade as an alpha you've submitted (or one already found)?
+        Tuning barely changes that, so a repeat would cost ~13 simulations and then fail gate 4 /
+        SELF_CORRELATION. Returns (alpha, correlation) or None."""
+        try:
+            daily = self.pnl_of(rec["alpha"])
+        except B.BrainError:
+            return None
+        sign = 1 if (rec.get("sharpe") or 0) > 0 else -1
+        others = list(self.submitted) + [w["id"] for w in self.ready]
+        best, best_c = None, 0.0
+        for o in others:
+            if o in self.pnl and o != rec["alpha"]:
+                c = sign * pearson(daily, self.pnl[o])
+                if c > best_c:
+                    best, best_c = o, c
+        return (best, best_c) if best and best_c >= REPEAT_CORR else None
 
     def tuning_variants(self, rec: dict) -> list[dict]:
         sign = 1 if (rec.get("sharpe") or 0) > 0 else -1
@@ -1093,6 +1118,11 @@ class Miner:
         aid = r["alpha"]
         if aid in self.sent or aid in self.submitted:  # same simulation reached through another family
             return False
+        evaluated = self.state.setdefault("evaluated", [])
+        if aid in evaluated:  # already judged (and rejected) through another family
+            return False
+        evaluated.append(aid)
+        del evaluated[:-5000]
         # gate 3: year consistency
         years = {}
         for row in self.brain.yearly_stats(aid):

@@ -387,3 +387,12 @@ work from different copies of the progress and overwrite each other. Disable the
 | 2026-10-14 | `KPmdPPpk` | Analyst estimates | 1.99 | 1.75 | 11.9% | ACTIVE |
 | 2026-10-14 | `YPxKkrQq` | Options (implied vs realized volatility) | 1.47 | 1.27 | 12.2% | ACTIVE |
 | 2026-10-14 | `O0JP5abJ` | Options (same idea, sector-ranked, 5% cap; 0.94 corr with `YPxKkrQq`) | 1.64 | 1.48 | 10.6% | ACTIVE |
+
+### Avoiding repeats (2026-12-02)
+- A promising screen is compared with your submitted alphas and the ready list before tuning; if its daily PnL
+  correlation is 0.65 or more (`REPEAT_CORR`) it is logged as "repeats ..." and skipped instead of tuned.
+- An alpha already judged through one family is not judged again through another.
+- Winners are retried on TOP1000 only (TOP500/TOPSP500/TOP200 versions were copies of the parent).
+- Each run first re-checks up to 150 earlier winners that were set aside (copies, or dropped after
+  SELF_CORRELATION); those BRAIN now passes return to the ready list as "♻️ Passes again".
+- New fields get their first look (pass 1) before any more combos of old near misses are tried.
