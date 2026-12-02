@@ -79,7 +79,7 @@ kept out of git; see below.
 | `notify.py` | Telegram alerts: winners the moment they're found, failed runs, a daily heartbeat. IDs and statistics only, never formulas. |
 | `vault.py` | Encrypts `miner/` into `miner_state.enc` and decrypts it back (`pack` / `unpack` / `newkey`). |
 | `miner_state.enc` | **The miner's memory, encrypted.** The only part of the results that is committed. |
-| `.github/workflows/alpha-miner.yml` | Runs the miner 24/7 on GitHub's servers (4 runs of about 5.5 hours a day). It restores and saves the encrypted state. |
+| `.github/workflows/miner.yml` | Runs the miner 24/7 on GitHub's servers (4 runs of about 5.5 hours a day). It restores and saves the encrypted state. |
 | `requirements.txt` | Python dependencies (`requests`, `cryptography`). |
 
 Working files, decrypted into `miner/` and never committed in plain form:
