@@ -335,6 +335,11 @@ class Miner:
         self.state: dict = load_json(STATE_DIR / "state.json", {})
         self.pick: dict = load_json(STATE_DIR / "pick.json", {})
         self.seeds: list[dict] = load_json(STATE_DIR / "seeds.json", [])
+        try:
+            import vault
+            self.library: list[dict] = vault.load_library()
+        except Exception:  # never let the library stop the miner
+            self.library = []
         self.pnl: dict[str, dict] = {k: dict(v) for k, v in load_json(STATE_DIR / "pnl_cache.json", {}).items()}
         self.submitted: dict[str, dict] = {}
         self.submitted_fields: set[str] = set()
@@ -775,6 +780,67 @@ class Miner:
                                 category=cat, idea=seed.get("name") or seed["expr"][:40],
                                 fields_used=seed.get("fields"))
 
+    # ---------------------------------------------------------- idea library
+    def why_of(self, idea: str | None) -> str:
+        for i in self.library:
+            if i.get("name") == idea:
+                return i.get("why", "")
+        return ""
+
+    def library_order(self) -> list[dict]:
+        """Ideas sorted by how often their screens have been promising so far (smoothed, so untested ideas
+        get a fair first try). This is how the bot learns which hypotheses work."""
+        screens: dict[str, int] = {}
+        hits: dict[str, int] = {}
+        for r in self.tried.values():
+            if r.get("kind") == "library" and not r.get("error"):
+                k = r.get("idea")
+                screens[k] = screens.get(k, 0) + 1
+                hits[k] = hits.get(k, 0) + (abs(r.get("sharpe") or 0) >= SCREEN_SHARPE)
+        prior = 0.15
+        rate = {i["name"]: (hits.get(i["name"], 0) + 3 * prior) / (screens.get(i["name"], 0) + 3)
+                for i in self.library}
+        return sorted(self.library, key=lambda i: -rate[i["name"]])
+
+    def library_specs(self):
+        """Screens for every idea in the library, in every search area whose region the idea suits."""
+        for idea in self.library_order():
+            regions = set(idea.get("regions") or [])
+            for sid in self.scopes:
+                region = parse_scope(sid)["region"]
+                if regions and region not in regions:
+                    continue
+                pick = lambda v, d: (v.get(region, d) if isinstance(v, dict) else (v if v is not None else d))
+                decay = pick(idea.get("decay"), 4)
+                neut = pick(idea.get("neutralization"), "INDUSTRY")
+                trunc = idea.get("truncation", 0.08)
+                meta = {"idea": idea["name"], "category": normalize_category(idea.get("group", ""))}
+                if not idea.get("fields"):
+                    yield make_spec("library", idea["expr"], sid, decay, neut, trunc, **meta)
+                    continue
+                cat = self.catalogs.get(sid, {})
+                rx = re.compile(idea["fields"], re.I)
+                found = []
+                for fid, f in cat.items():
+                    if not rx.search(fid):
+                        continue
+                    x = field_expr(f)
+                    if x is None:
+                        continue
+                    y = None
+                    if idea.get("pair"):
+                        a, b = idea["pair"]
+                        partner = cat.get(fid.replace(a, b, 1))
+                        y = field_expr(partner) if partner else None
+                        if y is None:
+                            continue
+                    found.append((-(f.get("coverage") or 0), f.get("alphaCount") or 0, fid, f, x, y))
+                found.sort(key=lambda t: (t[0], t[1]))
+                for _, _, fid, f, x, y in found[:idea.get("max_fields", 6)]:
+                    expr = idea["expr"].replace("{x}", x).replace("{y}", y or "")
+                    yield make_spec("library", expr, sid, decay, neut, trunc, field=fid, dataset=f["dataset"],
+                                    **meta)
+
     def combo_specs(self) -> list[dict]:
         """Pairs of near misses from different datasets, rank(A) + rank(B)."""
         if PRIMARY_SCOPE not in self.scopes:
@@ -829,6 +895,7 @@ class Miner:
         2026-12-02: combos moved after pass 1. They are built from old near misses, and on 12-02 all 11
         combo winners were copies (corr 0.77-0.95) of alphas already submitted; new fields come first."""
         yield from self.seed_specs()
+        yield from self.library_specs()  # 2026-12-03: hypothesis-led ideas first, in every region
         passes = sorted({t["pass"] for t in TEMPLATES.values()})
         for p in passes:
             if p == 2:
@@ -925,7 +992,7 @@ class Miner:
             log(f"    {rec.get('template') or rec.get('idea', '')}: {rec['expr']}  "
                 f"(decay {rec['settings']['decay']}, {rec['settings']['neutralization']})", private=True)
         # open a tuning family before recording, so a hard stop cannot lose it
-        promising = (rec["kind"] in ("screen", "seed", "combo") and not rec.get("error")
+        promising = (rec["kind"] in ("screen", "seed", "combo", "library") and not rec.get("error")
                      and abs(rec.get("sharpe") or 0) >= SCREEN_SHARPE)
         if promising:
             rep_of = self.repeat_of(rec)
@@ -1256,7 +1323,8 @@ class Miner:
              "returns": r.get("returns"), "drawdown": r.get("drawdown"), "margin": r.get("margin"),
              "stability": round(stab, 3), "years": years, "recent_sharpe": round(recent, 2),
              "max_corr_submitted": round(corr_sub, 3), "max_corr_sent": round(corr_sent, 3),
-             "relation": header, "related": related, "found": utc_now(), "issued": False}
+             "relation": header, "related": related, "found": utc_now(), "issued": False,
+             "why": self.why_of(r.get("idea") or fam.get("idea"))}
         self.sent[aid] = {"fitness": r.get("fitness"), "found": w["found"], "relation": header}
         if add:
             self.ready.append(w)
@@ -1298,8 +1366,9 @@ class Miner:
     @staticmethod
     def winner_message(w: dict) -> str:
         years = " · ".join(f"{y} {v:.1f}" for y, v in sorted(w.get("years", {}).items()))
+        why = f"💡 {w['why']}\n" if w.get("why") else ""
         return (f"{w['relation']}\n"
-                f"🟢 New alpha ready: {w['id']}\n"
+                f"🟢 New alpha ready: {w['id']}\n{why}"
                 f"{settings_line(w['settings'])}\n"
                 f"Sharpe {num(w['sharpe'])} · Fitness {num(w['fitness'])} · Turnover {pct(w['turnover'])}\n"
                 f"Returns {pct(w['returns'])} · Drawdown {pct(w['drawdown'])} · Stability {w['stability']:.0%}\n"
@@ -1363,7 +1432,8 @@ class Miner:
                 self.pick.update({"alpha": w["id"], "corr": round(c, 3)})
                 n = done + 1
                 more = "After you submit it I'll check the next one and send it.\n" if n < DAILY_PICKS else ""
-                notify.send(f"📅 Pick {n} of {DAILY_PICKS} for today ({today}): {w['id']}\n"
+                why = f"💡 {w['why']}\n" if w.get("why") else ""
+                notify.send(f"📅 Pick {n} of {DAILY_PICKS} for today ({today}): {w['id']}\n{why}"
                             f"{settings_line(w['settings'])}\n"
                             f"Sharpe {num(w['sharpe'])} · Fitness {num(w['fitness'])} · "
                             f"Turnover {pct(w['turnover'])}\n"
@@ -1523,6 +1593,22 @@ def cmd_status() -> None:
     for o in m.fam_closed.values():
         outcomes[o] = outcomes.get(o, 0) + 1
     print(f"simulations on record: {len(m.tried)}  {kinds}")
+    lib: dict[tuple, list[int]] = {}
+    for r in m.tried.values():
+        if r.get("kind") == "library" and not r.get("error"):
+            k = (r.get("idea"), r["settings"]["region"])
+            v = lib.setdefault(k, [0, 0])
+            v[0] += 1
+            v[1] += abs(r.get("sharpe") or 0) >= SCREEN_SHARPE
+    won: dict[tuple, int] = {}
+    for w in load_json(STATE_DIR / "ready.json", []) + load_json(STATE_DIR / "same_idea.json", []):
+        if w.get("why"):
+            k = (w.get("idea"), w["settings"]["region"])
+            won[k] = won.get(k, 0) + 1
+    if lib:
+        print("idea library (idea / region: screens, promising, winners):")
+        for (idea, reg), (n, h) in sorted(lib.items(), key=lambda t: -t[1][1] / t[1][0]):
+            print(f"  {idea} / {reg}: {n} screens, {h} promising, {won.get((idea, reg), 0)} winners")
     print(f"today ({m.state.get('date')}): {m.state.get('sims', 0)} simulations")
     print(f"families: {len(m.fam_active)} open, {len(m.fam_closed)} closed {outcomes}")
     print(f"ready: {len(m.ready)}   sent so far: {len(m.sent)}   seeds: {len(m.seeds)}")

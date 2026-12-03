@@ -406,3 +406,12 @@ work from different copies of the progress and overwrite each other. Disable the
   use simply fail to load and are skipped.
 - **Picks:** up to 2 a day (`MINER_DAILY_PICKS`), one at a time, each re-checked with BRAIN (self-correlation
   must be reported as PASS) right before it is sent.
+
+### Idea library (2026-12-03)
+Hypothesis-led ideas instead of only blind search. `library_src/ideas.json` (local, git-ignored) holds each
+idea's plain-English reason ("why"), formula, matching data fields (a pattern on field names), regions and
+per-region settings; `python vault.py seal` encrypts it to `ideas_library.enc`, which is committed. The miner
+screens every library idea in every search area whose region it suits, before the template search, and orders
+ideas by how often they have been promising so far (it learns which hypotheses work where). Winners and picks
+carry the idea's reason as a 💡 line. `python miner.py status` shows the scoreboard per idea and region.
+To add an idea: edit `library_src/ideas.json`, run `python vault.py seal`, commit `ideas_library.enc`.

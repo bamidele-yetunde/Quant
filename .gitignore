@@ -25,3 +25,4 @@ secrets.env
 runner.log
 runner.lock
 STOP
+library_src/

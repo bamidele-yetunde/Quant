@@ -4,6 +4,7 @@
     python vault.py newkey   # print a new key -> store it as MINER_STATE_KEY (GitHub secret + your PC)
     python vault.py pack     # miner/  ->  miner_state.enc   (encrypted, safe to commit)
     python vault.py unpack   # miner_state.enc  ->  miner/
+    python vault.py seal     # library_src/ideas.json -> ideas_library.enc (the idea library, encrypted)
 
 The key is read from the MINER_STATE_KEY environment variable, or from a local,
 git-ignored file named .miner_key next to this script.
@@ -22,6 +23,8 @@ ROOT = Path(__file__).resolve().parent
 STATE_DIR = ROOT / "miner"
 VAULT = ROOT / "miner_state.enc"
 KEY_FILE = ROOT / ".miner_key"
+LIBRARY = ROOT / "ideas_library.enc"
+LIBRARY_SRC = ROOT / "library_src" / "ideas.json"
 LOG_KEEP_LINES = 5000
 
 
@@ -59,6 +62,29 @@ def pack() -> None:
     print(f"packed miner/ -> {VAULT.name} ({len(token) // 1024} KB)")
 
 
+def seal() -> None:
+    """Encrypt the idea library (plain JSON, git-ignored) so it can be committed to the public repo."""
+    import json
+    if not LIBRARY_SRC.exists():
+        sys.exit(f"nothing to seal: {LIBRARY_SRC} does not exist")
+    ideas = json.loads(LIBRARY_SRC.read_text(encoding="utf-8"))  # validates the JSON
+    LIBRARY.write_bytes(Fernet(_key()).encrypt(json.dumps(ideas).encode("utf-8")))
+    print(f"sealed {len(ideas)} ideas -> {LIBRARY.name}")
+
+
+def load_library() -> list:
+    """The idea library: the local plain copy if present, else the encrypted one. [] if unavailable."""
+    import json
+    try:
+        if LIBRARY_SRC.exists():
+            return json.loads(LIBRARY_SRC.read_text(encoding="utf-8"))
+        if LIBRARY.exists():
+            return json.loads(Fernet(_key()).decrypt(LIBRARY.read_bytes()).decode("utf-8"))
+    except (InvalidToken, ValueError, SystemExit):
+        pass
+    return []
+
+
 def unpack() -> None:
     if not VAULT.exists():
         STATE_DIR.mkdir(exist_ok=True)
@@ -88,7 +114,7 @@ def newkey() -> None:
 
 
 if __name__ == "__main__":
-    cmds = {"pack": pack, "unpack": unpack, "newkey": newkey}
+    cmds = {"pack": pack, "unpack": unpack, "newkey": newkey, "seal": seal}
     if len(sys.argv) != 2 or sys.argv[1] not in cmds:
         print(__doc__)
         sys.exit(1)
