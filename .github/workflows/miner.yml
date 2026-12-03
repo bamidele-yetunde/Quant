@@ -140,8 +140,9 @@ jobs:
       - name: Start the next run (until 20:00 Lagos)
         if: success() && steps.plan.outputs.minutes != '0' && vars.MINER_CHAIN != 'off'
         run: |
-          left=$(( ( $(date -u -d "$(date -u +%Y-%m-%d) 19:00" +%s) - $(date -u +%s) ) / 60 ))
-          if [ "$left" -ge 30 ]; then
+          now=$(date -u +%s); day=$(date -u +%Y-%m-%d)
+          left=$(( ( $(date -u -d "$day 19:00" +%s) - now ) / 60 ))
+          if [ "$now" -ge "$(date -u -d "$day 07:00" +%s)" ] && [ "$left" -ge 30 ]; then
             gh workflow run miner.yml --ref main
             echo "next run started ($left minutes of the day left)"
           else
