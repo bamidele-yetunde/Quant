@@ -296,6 +296,24 @@ def is_stats(alpha_json: dict) -> dict:
     }
 
 
+def not_passing(checks) -> list[str]:
+    """Why an alpha can't be submitted right now (empty list = it can). Stricter than failed_checks:
+    PENDING/ERROR count against it, and SELF_CORRELATION must actually be reported (2026-12-03: ten
+    alphas the bot called passing were refused on Submit)."""
+    if not checks:
+        return ["no check result"]
+    out = []
+    for c in checks:
+        res = c.get("result")
+        if res in ("FAIL", "PENDING", "ERROR"):
+            v, lim = c.get("value"), c.get("limit")
+            extra = f" {v} vs limit {lim}" if v is not None and lim is not None else ""
+            out.append(f"{c.get('name')} {res}{extra}")
+    if not any(c.get("name") == "SELF_CORRELATION" for c in checks):
+        out.append("SELF_CORRELATION not reported")
+    return out
+
+
 def failed_checks(checks) -> list[str]:
     """Names of failed checks. Accepts a {name: result} dict or BRAIN's list of check objects."""
     if isinstance(checks, dict):

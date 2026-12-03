@@ -46,8 +46,8 @@ MAX_CORRELATION = 0.7      # gate 4: daily-PnL correlation with submitted alphas
 SAME_IDEA_CORR = 0.6       # "same idea" / "near-copy" threshold for the Telegram headers
 REPEAT_CORR = 0.65         # a promising screen this close to a submitted/ready alpha is not tuned (2026-12-02)
 RECHECK_HOURS = 2          # re-check the whole ready list this often (and right after you submit)
-SUBMITTABLE_MAX = 8
-SPARES_MAX = 150           # earlier winners re-checked at the start of each run        # alphas listed in the "✅ Submittable right now" message
+SPARES_MAX = 150           # earlier winners re-checked at the start of each run
+DAILY_PICKS = int(os.environ.get("MINER_DAILY_PICKS", "").strip() or 2)  # verified picks per day (user: 2)
 
 SCREEN_SHARPE = 1.0        # |Sharpe| needed to open a tuning family
 # combos (rank(A) + rank(B) of near misses from different datasets) produced most winners so far
@@ -573,8 +573,7 @@ class Miner:
                     continue
                 if not checks:
                     continue
-                out[aid] = B.failed_checks(checks) + [c.get("name") for c in checks
-                                                      if c.get("result") == "PENDING"]
+                out[aid] = B.not_passing(checks)
             self._recheck_done = out
 
         self._recheck_thread = threading.Thread(target=job, daemon=True)
@@ -599,7 +598,7 @@ class Miner:
         out = {a: f for a, f in out.items() if a in {w["id"] for w in self.ready}}
         drop = {a for a, f in out.items() if f}
         for a in sorted(drop):
-            log(f"{a} now fails {', '.join(out[a])}; dropped from the ready list")
+            log(f"{a} now fails: {'; '.join(out[a])}; dropped from the ready list")
         if drop:
             self.ready = [w for w in self.ready if w["id"] not in drop]
             self.save_ready()
@@ -622,19 +621,9 @@ class Miner:
                 chosen.append(w)
         ids = [w["id"] for w in chosen]
         log(f"re-check: {len(passing)} ready alphas pass now, {len(chosen)} distinct; {len(drop)} dropped")
-        if not chosen or ids == self.state.get("last_submittable"):
-            return
-        shown = chosen[:SUBMITTABLE_MAX]
-        lines = [f"✅ Submittable right now ({len(shown)}) — checked {utc_now()[11:16]} UTC",
-                 "Each one is a different idea, so submitting one shouldn't make the others fail:"]
-        for i, w in enumerate(shown, 1):
-            lines.append(f"\n{i}. {w['id']} · {w['scope'].split('/')[-1]} · Sharpe {num(w['sharpe'])} · "
-                         f"Fitness {num(w['fitness'])}\n{alpha_link(w['id'])}")
-        others = len(passing) - len(shown)
-        if others:
-            lines.append(f"\n{others} more pass too (mostly close copies of these); I'll send a fresh list after you submit.")
-        if notify.send("\n".join(lines)):
-            self.state["last_submittable"] = ids
+        # 2026-12-03: no "submittable" list any more (a list of 11 had 10 refused on Submit). Picks are sent
+        # one at a time by daily_pick, each re-checked with BRAIN just before it is sent.
+        self.state["distinct_ready"] = ids
 
     def build_order(self) -> None:
         """Global field order: primary scope's interleaving, then fields only other scopes have.
@@ -720,6 +709,17 @@ class Miner:
             log(f"{len(subs)} submitted alphas ({len(new)} new)")
         self.save_pnl()
         return bool(new)
+
+    def submitted_today_count(self) -> int:
+        today = ny_today()
+        n = 0
+        for s in self.submitted.values():
+            try:
+                d = datetime.fromisoformat((s.get("date") or "").replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            n += d.astimezone(NY).strftime("%Y-%m-%d") == today
+        return n
 
     def submitted_today(self) -> bool:
         today = ny_today()
@@ -1149,11 +1149,9 @@ class Miner:
             log(f"{aid}: rejected by gate 4, correlation {corr_sub:.2f} with submitted {near_sub}")
             return False
         # gate 5: BRAIN's official pre-submission check
-        checks = self.brain.check(aid)
-        fails = B.failed_checks(checks)
-        pending = [c.get("name") for c in checks if c.get("result") == "PENDING"]
-        if fails or pending:
-            log(f"{aid}: rejected by gate 5 (official check): {', '.join(fails + pending)}")
+        fails = B.not_passing(self.brain.check(aid))
+        if fails:
+            log(f"{aid}: rejected by gate 5 (official check): {'; '.join(fails)}")
             return False
 
         # passed everything: how does it relate to what was already sent?
@@ -1259,42 +1257,58 @@ class Miner:
         self.save_misc()
 
     def daily_pick(self) -> None:
+        """Up to DAILY_PICKS verified picks a New York day, one at a time: the next is chosen once you've
+        submitted the previous one. Each is re-checked with BRAIN right before it is sent."""
         today = ny_today()
         if self.pick.get("date") != today:
             self.pick = {"date": today}
-        if self.submitted_today():
+        done = self.submitted_today_count()
+        cur = self.pick.get("alpha")
+        if cur and cur in self.submitted:  # you submitted it: next pick straight away
+            self.pick.pop("alpha", None)
+            self.pick.pop("reminded", None)
+            self.pick["last_try"] = 0
+            cur = None
+        if done >= DAILY_PICKS:
             self.pick["submitted"] = True
+            save_json(STATE_DIR / "pick.json", self.pick)
             return
-        if not self.pick.get("alpha") and time.time() - self.pick.get("last_try", 0) >= 3600 - 60:
+        if not cur and self.ready and time.time() - self.pick.get("last_try", 0) >= 3600 - 60:
             self.pick["last_try"] = time.time()
             scored = []
             for w in self.ready:
-                d = self.pnl.get(w["id"]) or self.pnl_of(w["id"])
+                try:
+                    d = self.pnl.get(w["id"]) or self.pnl_of(w["id"])
+                except B.BrainError:
+                    d = {}
                 c = max((pearson(d, self.pnl[s]) for s in self.submitted if s in self.pnl), default=0.0)
                 scored.append((c, -(w.get("fitness") or 0), w))
             scored.sort(key=lambda t: (t[0], t[1]))
             dropped = []
             for c, _, w in scored:
-                fails = B.failed_checks(self.brain.check(w["id"]))
+                fails = B.not_passing(self.brain.check(w["id"]))
                 if fails:
                     dropped.append(w["id"])
-                    log(f"{w['id']} now fails {', '.join(fails)}; dropped from the ready list")
+                    log(f"{w['id']} now fails: {'; '.join(fails)}; dropped from the ready list")
                     continue
                 self.pick.update({"alpha": w["id"], "corr": round(c, 3)})
-                notify.send(f"📅 Today's submission ({today}): {w['id']}\n"
+                n = done + 1
+                more = "After you submit it I'll check the next one and send it.\n" if n < DAILY_PICKS else ""
+                notify.send(f"📅 Pick {n} of {DAILY_PICKS} for today ({today}): {w['id']}\n"
                             f"{settings_line(w['settings'])}\n"
                             f"Sharpe {num(w['sharpe'])} · Fitness {num(w['fitness'])} · "
                             f"Turnover {pct(w['turnover'])}\n"
-                            f"Max corr with your submitted alphas {c:.2f}. Passes the official check right now.\n"
+                            f"BRAIN's check passed just now (self-correlation included); max corr with your "
+                            f"submitted alphas {c:.2f}.\n{more}"
                             f"Tap to open it, then press Submit:\n{alpha_link(w['id'])}")
-                log(f"today's pick: {w['id']}")
+                log(f"today's pick {n}: {w['id']}")
                 break
             if dropped:
                 self.ready = [w for w in self.ready if w["id"] not in dropped]
                 self.save_ready()
-            if not self.pick.get("alpha") and self.ready:
-                log("no ready alpha passes the official check right now; trying again in an hour")
-        if (self.pick.get("alpha") and not self.pick.get("reminded")
+            if not self.pick.get("alpha"):
+                log("no ready alpha passes BRAIN's check right now; trying again in an hour")
+        if (self.pick.get("alpha") and done == 0 and not self.pick.get("reminded")
                 and now_ny().hour >= PICK_REMINDER_HOUR_NY):
             self.pick["reminded"] = True
             notify.send(f"⏰ Reminder: you haven't submitted today. Today's pick is {self.pick['alpha']}. "
@@ -1421,7 +1435,7 @@ def cmd_ready() -> None:
         return
     for w in m.ready:
         try:
-            fails = B.failed_checks(m.brain.check(w["id"]))
+            fails = B.not_passing(m.brain.check(w["id"]))
         except B.BrainError as e:
             fails = [f"(check unavailable: {e})"]
         status = "OK" if not fails else "NOW FAILS " + ", ".join(fails)
