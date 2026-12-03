@@ -396,3 +396,13 @@ work from different copies of the progress and overwrite each other. Disable the
 - Each run first re-checks up to 150 earlier winners that were set aside (copies, or dropped after
   SELF_CORRELATION); those BRAIN now passes return to the ready list as "♻️ Passes again".
 - New fields get their first look (pass 1) before any more combos of old near misses are tried.
+
+### Getting past Fitness and self-correlation (2026-12-03)
+- **Boost:** a tuned idea with Sharpe >= 1.25 whose Fitness stays between 0.6 and the minimum (turnover >= 15%)
+  gets six smoother versions (decay-weighted, averaged, volume-gated, slower decay). Each run also boosts up
+  to 30 earlier ideas that failed this way (327 on record), skipping copies of submitted alphas.
+- **Other regions:** `MINER_SCOPES` also lists EUR/1/TOP2500 and ASI/1/MINVOL1M. BRAIN compares an alpha with
+  submitted alphas from its own region, and all submitted alphas so far are USA. Regions the account can't
+  use simply fail to load and are skipped.
+- **Picks:** up to 2 a day (`MINER_DAILY_PICKS`), one at a time, each re-checked with BRAIN (self-correlation
+  must be reported as PASS) right before it is sent.

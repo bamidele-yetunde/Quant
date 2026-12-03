@@ -50,6 +50,10 @@ SPARES_MAX = 150           # earlier winners re-checked at the start of each run
 DAILY_PICKS = int(os.environ.get("MINER_DAILY_PICKS", "").strip() or 2)  # verified picks per day (user: 2)
 
 SCREEN_SHARPE = 1.0        # |Sharpe| needed to open a tuning family
+# boost (2026-12-03): 538 families had the Sharpe but never reached Fitness 1.0; try smoother versions
+BOOST_MIN_SHARPE = 1.25
+BOOST_MIN_FITNESS = 0.6
+BOOST_RESCUE_MAX = 30      # earlier gate-1 families boosted per run (6 simulations each)
 # combos (rank(A) + rank(B) of near misses from different datasets) produced most winners so far
 COMBO_MIN_SHARPE = 0.9
 COMBO_PER_DATASET = 8
@@ -1053,6 +1057,9 @@ class Miner:
             if fam["kind"] == "tune" and stab >= MIN_STABILITY and self.repair_weight(ok, stab):
                 log(f"{tag}: strong but over-concentrated; repairing")
                 return "repairing"
+            if fam["kind"] == "tune" and self.boost_fitness(ok, stab, fam["id"]):
+                log(f"{tag}: Sharpe is there but Fitness is short; trying smoother versions")
+                return "boosting"
             log(f"{tag}: no variant passes gate 1 (stability {stab:.0%})")
             return "gate 1"
         if stab < MIN_STABILITY:
@@ -1092,6 +1099,68 @@ class Miner:
                  (e, 0.03)]
         specs = [make_spec("repair", x, best["scope"], d, n, tr, **meta) for x, tr in forms]
         self.open_family(best, kind="repair", specs=specs, stability=stab, fid=fid)
+
+    @staticmethod
+    def boostable(r: dict) -> bool:
+        """Good Sharpe, Fitness short, and turnover high enough that smoothing can lift Fitness
+        (Fitness ~ Sharpe * sqrt(returns / max(turnover, 12.5%)), so below ~15% turnover it can't)."""
+        if r.get("error") or (r.get("sharpe") or 0) < BOOST_MIN_SHARPE:
+            return False
+        fit, to = r.get("fitness") or 0, abs(r.get("turnover") or 0)
+        need = MIN_FITNESS_D0 if r["settings"]["delay"] == 0 else MIN_FITNESS
+        return BOOST_MIN_FITNESS <= fit < need and to >= 0.15
+
+    def boost_fitness(self, recs: list[dict], stab: float, parent_fid: str) -> bool:
+        """Open a boost family for the best boostable variant: lower turnover without changing the idea."""
+        best = sorted((r for r in recs if self.boostable(r)), key=lambda r: -(r.get("fitness") or 0))[:1]
+        for r in best:
+            fid = f"boost-{r['key']}"
+            if fid in self.fam_active or fid in self.fam_closed:
+                return False
+            e, st = r["expr"], r["settings"]
+            meta = {k: r.get(k) for k in ("category", "dataset", "field", "idea", "template")}
+            d, n, t = st["decay"], st["neutralization"], st["truncation"]
+            forms = [(f"ts_decay_linear({e}, 10)", d), (f"ts_mean({e}, 5)", d), (e, max(2 * d, 12)),
+                     (f"trade_when(volume > ts_mean(volume, 20), {e}, -1)", d),
+                     (f"rank(ts_decay_linear({e}, 20))", d), (f"ts_decay_linear({e}, 5)", max(d, 6))]
+            specs = [make_spec("boost", x, r["scope"], dd, n, t, **meta) for x, dd in forms
+                     if x.count("(") <= 58]
+            self.open_family(r, kind="boost", specs=specs, stability=stab, fid=fid)
+            return True
+        return False
+
+    def rescue_fitness_failures(self) -> None:
+        """Boost finished families that failed gate 1 with a good Sharpe but Fitness short (once each,
+        strongest first, at most BOOST_RESCUE_MAX per run)."""
+        by_fam: dict[str, list[dict]] = {}
+        for r in self.tried.values():
+            f = r.get("family")
+            if f and r.get("kind") == "variant" and self.fam_closed.get(f) == "gate 1":
+                by_fam.setdefault(f, []).append(r)
+        ranked = []
+        for fid, recs in by_fam.items():
+            b = [r for r in recs if self.boostable(r)]
+            if b and f"boost-{max(b, key=lambda r: r.get('fitness') or 0)['key']}" not in self.fam_closed:
+                stab = sum(1 for r in recs if (r.get("sharpe") or 0) >= SCREEN_SHARPE) / max(len(recs), 1)
+                ranked.append((max(r.get("fitness") or 0 for r in b), fid, recs, stab))
+        ranked.sort(key=lambda t: -t[0])
+        if not self.submitted and self.brain is not None:
+            self.refresh_submitted()  # needed for the repeat check below
+        n = skipped = 0
+        for _, fid, recs, stab in ranked[:BOOST_RESCUE_MAX * 2]:
+            if n >= BOOST_RESCUE_MAX:
+                break
+            best = max((r for r in recs if self.boostable(r)), key=lambda r: r.get("fitness") or 0)
+            if self.brain is not None and self.repeat_of(best):
+                self.fam_closed[fid] = "repeat"
+                skipped += 1
+                continue
+            if self.boost_fitness(recs, stab, fid):
+                self.fam_closed[fid] = "boosting"
+                n += 1
+        if n or skipped:
+            log(f"boosting {n} earlier ideas that had the Sharpe but fell short on Fitness "
+                f"({skipped} skipped as copies of submitted alphas)")
 
     def rescue_weight_failures(self) -> None:
         """Re-repair finished families whose best variants failed only on weight concentration."""
@@ -1342,6 +1411,7 @@ class Miner:
         self.build_order()
         self.gen = self.candidates()
         self.rescue_weight_failures()
+        self.rescue_fitness_failures()
 
     def run(self) -> None:
         start = time.time()
