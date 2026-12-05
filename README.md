@@ -404,8 +404,12 @@ work from different copies of the progress and overwrite each other. Disable the
 - **Other regions:** `MINER_SCOPES` also lists EUR/1/TOP2500 and ASI/1/MINVOL1M. BRAIN compares an alpha with
   submitted alphas from its own region, and all submitted alphas so far are USA. Regions the account can't
   use simply fail to load and are skipped.
-- **Picks:** up to 2 a day (`MINER_DAILY_PICKS`), one at a time, each re-checked with BRAIN (self-correlation
-  must be reported as PASS) right before it is sent.
+- **Picks:** up to 2 a day (`MINER_DAILY_PICKS`), each re-checked with BRAIN (self-correlation
+  must be reported as PASS) right before it is sent. Since 2026-12-05 both are sent together rather than
+  waiting for the first to be submitted; the two must differ from each other (PnL corr < 0.5) so submitting
+  one doesn't push the other over the self-correlation limit. A check BRAIN couldn't finish (ERROR/PENDING)
+  is retried later instead of dropping the alpha.
+- **Regions:** Nike's account is USA-only (BRAIN: "Region EUR/ASI is not available", 2026-12-04).
 
 ### Idea library (2026-12-03)
 Hypothesis-led ideas instead of only blind search. `library_src/ideas.json` (local, git-ignored) holds each

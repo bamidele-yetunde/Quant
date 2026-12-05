@@ -69,6 +69,7 @@ LOG_KEEP_LINES = 5000
 SUB_UNIVERSES = ["TOP1000"]  # 2026-12-02: TOP500/TOPSP500/TOP200 retries only produced copies of the parent
 SIGNAL_CHECKS = {"LOW_SHARPE", "LOW_FITNESS", "LOW_SUB_UNIVERSE_SHARPE", "LOW_2Y_SHARPE", "IS_LADDER_SHARPE"}
 PICK_REMINDER_HOUR_NY = 18
+PICK_PAIR_CORR = 0.5       # 2026-12-05: both daily picks are sent together, so they must differ from each other
 
 
 def _env(name: str, default: str) -> str:
@@ -601,8 +602,8 @@ class Miner:
             self.ready.extend(back)
             self.save_ready()
             log(f"{len(back)} earlier winners pass BRAIN's check again and are back on the ready list")
-            if not self.pick.get("alpha"):
-                self.pick["last_try"] = 0  # choose today's pick on the next pass instead of within the hour
+            if len(self.pick.get("alphas") or []) < DAILY_PICKS:
+                self.pick["last_try"] = 0  # choose today's picks on the next pass instead of within the hour
                 self.last_hourly = 0.0
         out = {a: f for a, f in out.items() if a in {w["id"] for w in self.ready}}
         drop = {a for a, f in out.items() if f}
@@ -611,9 +612,10 @@ class Miner:
         if drop:
             self.ready = [w for w in self.ready if w["id"] not in drop]
             self.save_ready()
-            if self.pick.get("alpha") in drop:  # today's pick went stale: choose a new one
-                self.pick.pop("alpha", None)
-                self.pick.pop("reminded", None)
+            left = [a for a in (self.pick.get("alphas") or []) if a not in drop]
+            if left != (self.pick.get("alphas") or []):  # a pick went stale: choose a replacement
+                self.pick["alphas"] = left
+                self.pick["alpha"] = left[0] if left else None
                 self.pick["last_try"] = 0
         passing =sorted((w for w in self.ready if out.get(w["id"]) == []),
                          key=lambda w: -(w.get("fitness") or 0))
@@ -1395,64 +1397,88 @@ class Miner:
         self.save_misc()
 
     def daily_pick(self) -> None:
-        """Up to DAILY_PICKS verified picks a New York day, one at a time: the next is chosen once you've
-        submitted the previous one. Each is re-checked with BRAIN right before it is sent."""
+        """Up to DAILY_PICKS verified picks a New York day, sent together (2026-12-05: waiting for pick 1 to
+        be submitted cost the second pick on late-start days). Picks are chosen to differ from each other
+        (PnL corr < PICK_PAIR_CORR) so submitting one doesn't push the other over self-correlation, and each
+        is re-checked with BRAIN right before it is sent."""
         today = ny_today()
         if self.pick.get("date") != today:
             self.pick = {"date": today}
         done = self.submitted_today_count()
-        cur = self.pick.get("alpha")
-        if cur and cur in self.submitted:  # you submitted it: next pick straight away
-            self.pick.pop("alpha", None)
-            self.pick.pop("reminded", None)
+        picks = self.pick.get("alphas")
+        if picks is None:
+            picks = [self.pick["alpha"]] if self.pick.get("alpha") else []
+        open_picks = [a for a in picks if a not in self.submitted]
+        if len(open_picks) < len(picks):  # you submitted one: refill straight away if a pick is still due
             self.pick["last_try"] = 0
-            cur = None
+        self.pick["alphas"] = open_picks
+        self.pick["alpha"] = open_picks[0] if open_picks else None
         if done >= DAILY_PICKS:
             self.pick["submitted"] = True
             save_json(STATE_DIR / "pick.json", self.pick)
             return
-        if not cur and self.ready and time.time() - self.pick.get("last_try", 0) >= 3600 - 60:
+        want = DAILY_PICKS - done - len(open_picks)
+        if want > 0 and self.ready and time.time() - self.pick.get("last_try", 0) >= 3600 - 60:
             self.pick["last_try"] = time.time()
+
+            def pnl(aid):
+                try:
+                    return self.pnl.get(aid) or self.pnl_of(aid)
+                except B.BrainError:
+                    return {}
+
             scored = []
             for w in self.ready:
-                try:
-                    d = self.pnl.get(w["id"]) or self.pnl_of(w["id"])
-                except B.BrainError:
-                    d = {}
+                if w["id"] in open_picks:
+                    continue
+                d = pnl(w["id"])
                 c = max((pearson(d, self.pnl[s]) for s in self.submitted if s in self.pnl), default=0.0)
-                scored.append((c, -(w.get("fitness") or 0), w))
+                scored.append((c, -(w.get("fitness") or 0), w, d))
             scored.sort(key=lambda t: (t[0], t[1]))
             dropped = []
-            for c, _, w in scored:
+            for c, _, w, d in scored:
+                if want <= 0:
+                    break
+                # must differ from today's other picks: once one is submitted it counts for self-correlation
+                pair = max((pearson(d, pnl(o)) for o in open_picks), default=0.0)
+                if pair >= PICK_PAIR_CORR:
+                    continue
                 fails = B.not_passing(self.brain.check(w["id"]))
                 if fails:
-                    dropped.append(w["id"])
-                    log(f"{w['id']} now fails: {'; '.join(fails)}; dropped from the ready list")
+                    if any(" FAIL" in f for f in fails):  # a real failure, e.g. self-correlation too high
+                        dropped.append(w["id"])
+                        log(f"{w['id']} now fails: {'; '.join(fails)}; dropped from the ready list")
+                    else:  # BRAIN couldn't finish the check (ERROR/PENDING): try again later, keep it
+                        log(f"{w['id']} check incomplete ({'; '.join(fails)}); will retry")
                     continue
-                self.pick.update({"alpha": w["id"], "corr": round(c, 3)})
-                n = done + 1
-                more = "After you submit it I'll check the next one and send it.\n" if n < DAILY_PICKS else ""
+                open_picks.append(w["id"])
+                want -= 1
+                n = done + len(open_picks)
+                other = (f"It differs from today's other pick (corr {pair:.2f}), so you can submit both.\n"
+                         if len(open_picks) > 1 else "")
                 why = f"💡 {w['why']}\n" if w.get("why") else ""
                 notify.send(f"📅 Pick {n} of {DAILY_PICKS} for today ({today}): {w['id']}\n{why}"
                             f"{settings_line(w['settings'])}\n"
                             f"Sharpe {num(w['sharpe'])} · Fitness {num(w['fitness'])} · "
                             f"Turnover {pct(w['turnover'])}\n"
                             f"BRAIN's check passed just now (self-correlation included); max corr with your "
-                            f"submitted alphas {c:.2f}.\n{more}"
+                            f"submitted alphas {c:.2f}.\n{other}"
                             f"Tap to open it, then press Submit:\n{alpha_link(w['id'])}")
                 log(f"today's pick {n}: {w['id']}")
-                break
+            self.pick["alphas"] = open_picks
+            self.pick["alpha"] = open_picks[0] if open_picks else None
             if dropped:
                 self.ready = [w for w in self.ready if w["id"] not in dropped]
                 self.save_ready()
-            if not self.pick.get("alpha"):
-                log("no ready alpha passes BRAIN's check right now; trying again in an hour")
-        if (self.pick.get("alpha") and done == 0 and not self.pick.get("reminded")
+            if want > 0:
+                log(f"{want} pick(s) still due: no other ready alpha passes BRAIN's check and differs enough "
+                    f"from today's picks; trying again in an hour")
+        if (open_picks and done == 0 and not self.pick.get("reminded")
                 and now_ny().hour >= PICK_REMINDER_HOUR_NY):
             self.pick["reminded"] = True
-            notify.send(f"⏰ Reminder: you haven't submitted today. Today's pick is {self.pick['alpha']}. "
+            notify.send(f"⏰ Reminder: you haven't submitted today. Today's picks: {', '.join(open_picks)}. "
                         f"The BRAIN day ends at midnight New York time (5 AM in Nigeria).\n"
-                        f"{alpha_link(self.pick['alpha'])}")
+                        + "\n".join(alpha_link(a) for a in open_picks))
         save_json(STATE_DIR / "pick.json", self.pick)
 
     def daily_report(self) -> None:
