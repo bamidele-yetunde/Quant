@@ -841,7 +841,7 @@ class Miner:
                 rx = re.compile(idea["fields"], re.I)
                 found = []
                 for fid, f in cat.items():
-                    if not rx.search(fid):
+                    if not rx.search(fid) or fid in self.submitted_fields:  # never reuse a submitted alpha's data
                         continue
                     x = field_expr(f)
                     if x is None:
