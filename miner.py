@@ -54,6 +54,9 @@ SCREEN_SHARPE = 1.0        # |Sharpe| needed to open a tuning family
 BOOST_MIN_SHARPE = 1.25
 BOOST_MIN_FITNESS = 0.6
 BOOST_RESCUE_MAX = 30      # earlier gate-1 families boosted per run (6 simulations each)
+# size repair (2026-12-07): since 12-03, 31 alphas with Sharpe/Fitness good enough failed ONLY on
+# LOW_SUB_UNIVERSE_SHARPE (works in small caps, not in the largest 1000). Tilt them toward large caps.
+SIZE_RESCUE_MAX = 25       # earlier families size-repaired per run (4 simulations each)
 # combos (rank(A) + rank(B) of near misses from different datasets) produced most winners so far
 COMBO_MIN_SHARPE = 0.9
 COMBO_PER_DATASET = 8
@@ -1148,6 +1151,9 @@ class Miner:
             if fam["kind"] == "tune" and stab >= MIN_STABILITY and self.repair_weight(ok, stab):
                 log(f"{tag}: strong but over-concentrated; repairing")
                 return "repairing"
+            if fam["kind"] in ("tune", "boost", "combo") and self.repair_size(ok, stab):
+                log(f"{tag}: strong but weak in large caps (sub-universe Sharpe); tilting to large caps")
+                return "size repair"
             if fam["kind"] == "tune" and self.boost_fitness(ok, stab, fam["id"]):
                 log(f"{tag}: Sharpe is there but Fitness is short; trying smoother versions")
                 return "boosting"
@@ -1219,6 +1225,61 @@ class Miner:
             self.open_family(r, kind="boost", specs=specs, stability=stab, fid=fid)
             return True
         return False
+
+    def size_only(self, r: dict) -> bool:
+        """Good enough on Sharpe/Fitness; the only failed check is the large-cap (sub-universe) Sharpe."""
+        return (not r.get("error") and 0 < (r.get("sharpe") or 0) < 8
+                and (r.get("fitness") or 0) >= self.min_fitness(r)
+                and B.failed_checks(r.get("checks", {})) == ["LOW_SUB_UNIVERSE_SHARPE"])
+
+    def repair_size(self, recs: list[dict], stab: float) -> bool:
+        """Open a size-repair family for the best variant that only fails LOW_SUB_UNIVERSE_SHARPE:
+        weight by market cap, or keep only the larger stocks, so the large-cap part carries the signal."""
+        best = sorted((r for r in recs if self.size_only(r)), key=lambda r: -(r.get("fitness") or 0))[:1]
+        for r in best:
+            fid = f"size-{r['key']}"
+            if fid in self.fam_active or fid in self.fam_closed:
+                return False
+            e, st = r["expr"], r["settings"]
+            meta = {k: r.get(k) for k in ("category", "dataset", "field", "idea", "template")}
+            d, n, t = st["decay"], st["neutralization"], st["truncation"]
+            forms = [f"rank({e}) * rank(cap)", f"({e}) * sqrt(rank(cap))",
+                     f"trade_when(rank(cap) > 0.4, {e}, -1)",
+                     f"group_neutralize(rank({e}) * rank(cap), bucket(rank(cap), range=\"0.1,1,0.1\"))"]
+            specs = [make_spec("sizefix", x, r["scope"], d, n, t, **meta) for x in forms if x.count("(") <= 60]
+            self.open_family(r, kind="sizefix", specs=specs, stability=stab, fid=fid)
+            return True
+        return False
+
+    def rescue_size_failures(self) -> None:
+        """Size-repair finished families whose best variant failed only on LOW_SUB_UNIVERSE_SHARPE
+        (strongest first, copies of submitted alphas skipped, at most SIZE_RESCUE_MAX per run)."""
+        by_fam: dict[str, list[dict]] = {}
+        for r in self.tried.values():
+            f = r.get("family")
+            if f and self.size_only(r) and not f.startswith("size-") and f"size-{r['key']}" not in self.fam_closed:
+                by_fam.setdefault(f, []).append(r)
+        ranked = sorted(by_fam.items(), key=lambda kv: -max(r.get("fitness") or 0 for r in kv[1]))
+        if not self.submitted and self.brain is not None:
+            self.refresh_submitted()
+        n = skipped = 0
+        for fid, recs in ranked:
+            if n >= SIZE_RESCUE_MAX:
+                break
+            if self.fam_closed.get(fid) in ("winner", "size repair") or fid in self.fam_active:
+                continue
+            best = max(recs, key=lambda r: r.get("fitness") or 0)
+            if self.brain is not None and self.repeat_of(best):
+                skipped += 1
+                continue
+            fam_recs = [r for r in self.tried.values() if r.get("family") == fid and not r.get("error")]
+            stab = sum(1 for r in fam_recs if (r.get("sharpe") or 0) >= SCREEN_SHARPE) / max(len(fam_recs), 1)
+            if self.repair_size(recs, stab):
+                self.fam_closed[fid] = "size repair"
+                n += 1
+        if n or skipped:
+            log(f"size-repairing {n} earlier alphas that failed only on large-cap Sharpe "
+                f"({skipped} skipped as copies of submitted alphas)")
 
     def rescue_fitness_failures(self) -> None:
         """Boost finished families that failed gate 1 with a good Sharpe but Fitness short (once each,
@@ -1530,6 +1591,7 @@ class Miner:
         self.gen = self.candidates()
         self.rescue_weight_failures()
         self.rescue_fitness_failures()
+        self.rescue_size_failures()
 
     def run(self) -> None:
         start = time.time()

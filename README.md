@@ -413,6 +413,10 @@ work from different copies of the progress and overwrite each other. Disable the
   field cost ~15 simulations (5 templates x 3 scopes). Now every never-tested field first gets one quick
   screen (`volgate`, primary scope; `MINER_SWEEP_TEMPLATE` overrides), datasets taking turns and the
   best-covered fields first; only promising ones are tuned. About 3,500 fields, roughly a week of runs.
+- **Size repair (2026-12-07):** alphas whose only failed check is LOW_SUB_UNIVERSE_SHARPE (they work in
+  small caps but not in the largest 1000) get 4 large-cap-tilted versions (`rank(e) * rank(cap)`, cap
+  filter, size-bucket neutralization). 31 alphas since 12-03 were blocked only by this; up to 25 earlier
+  ones are retried per run, copies of submitted alphas skipped.
 - **Regions:** Nike's account is USA-only (BRAIN: "Region EUR/ASI is not available", 2026-12-04).
 
 ### Idea library (2026-12-03)
