@@ -83,6 +83,9 @@ TELEGRAM_MODE = _env("MINER_TELEGRAM", "all").lower()
 # TOP500 is not screened on its own (lowest yield); every TOP3000 winner is still retried there.
 SCOPES = _env("MINER_SCOPES", "USA/1/TOP3000,USA/1/TOP1000,USA/0/TOP3000")
 PRIMARY_SCOPE = "USA/1/TOP3000"
+# 2026-12-07: only 427 of 3,960 fields had ever been tested (15 simulations each). Before the full template
+# passes, every untested field gets ONE quick screen in the primary scope; only promising ones are tuned.
+SWEEP_TEMPLATE = os.environ.get("MINER_SWEEP_TEMPLATE", "").strip() or "volgate"
 
 # ------------------------------------------------------------------ templates
 # {x} = prepared field expression, {w} = lookback window.
@@ -672,7 +675,11 @@ class Miner:
                 hits[ds] = hits.get(ds, 0) + (abs(r.get("sharpe") or 0) >= SCREEN_SHARPE)
         prior = (sum(hits.values()) + 1) / (sum(screens.values()) + 20)
         queues: dict[str, deque] = {}
-        for fid in order:
+        cov = {}
+        for cat in self.catalogs.values():
+            for fid, f in cat.items():
+                cov[fid] = max(cov.get(fid, 0), f.get("coverage") or 0)
+        for fid in sorted(order, key=lambda f: -cov.get(f, 0)):  # best-covered fields first in each dataset
             queues.setdefault(ds_of.get(fid, "?"), deque()).append(fid)
         rate = {ds: (hits.get(ds, 0) + 10 * prior) / (screens.get(ds, 0) + 10) for ds in queues}
         top = max(rate.values(), default=1) or 1
@@ -898,6 +905,7 @@ class Miner:
         combo winners were copies (corr 0.77-0.95) of alphas already submitted; new fields come first."""
         yield from self.seed_specs()
         yield from self.library_specs()  # 2026-12-03: hypothesis-led ideas first, in every region
+        yield from self.sweep_specs()    # 2026-12-07: one quick screen for every field never tested
         passes = sorted({t["pass"] for t in TEMPLATES.values()})
         for p in passes:
             if p == 2:
@@ -911,6 +919,20 @@ class Miner:
                             spec = self.template_spec(tname, f, sid)
                             if spec:
                                 yield spec
+
+    def sweep_specs(self):
+        """One screen per never-tested field, every dataset taking turns (self.order), primary scope only."""
+        tested = {r.get("field") for r in self.tried.values() if r.get("field")}
+        sid = PRIMARY_SCOPE if PRIMARY_SCOPE in self.scopes else (self.scopes[0] if self.scopes else None)
+        if sid is None or SWEEP_TEMPLATE not in TEMPLATES:
+            return
+        left = [fid for fid in self.order if fid not in tested and fid in self.catalogs.get(sid, {})]
+        if left:
+            log(f"sweep: {len(left)} fields never tested; one quick screen each ({SWEEP_TEMPLATE}, {sid})")
+        for fid in left:
+            spec = self.template_spec(SWEEP_TEMPLATE, self.catalogs[sid][fid], sid)
+            if spec:
+                yield spec
 
     def resolve(self, spec: dict | None) -> dict | None:
         """The spec to run for this candidate, or None if it's done (or running)."""

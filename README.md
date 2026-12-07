@@ -409,6 +409,10 @@ work from different copies of the progress and overwrite each other. Disable the
   waiting for the first to be submitted; the two must differ from each other (PnL corr < 0.5) so submitting
   one doesn't push the other over the self-correlation limit. A check BRAIN couldn't finish (ERROR/PENDING)
   is retried later instead of dropping the alpha.
+- **Sweep of every dataset (2026-12-07):** only 427 of 3,960 fields had ever been tested, because each new
+  field cost ~15 simulations (5 templates x 3 scopes). Now every never-tested field first gets one quick
+  screen (`volgate`, primary scope; `MINER_SWEEP_TEMPLATE` overrides), datasets taking turns and the
+  best-covered fields first; only promising ones are tuned. About 3,500 fields, roughly a week of runs.
 - **Regions:** Nike's account is USA-only (BRAIN: "Region EUR/ASI is not available", 2026-12-04).
 
 ### Idea library (2026-12-03)
