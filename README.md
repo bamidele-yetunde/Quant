@@ -421,6 +421,10 @@ work from different copies of the progress and overwrite each other. Disable the
   Fitness >= 0.35, fields no submitted alpha uses) are combined in pairs and triples, different datasets
   preferred, up to 30 per hour, ahead of the sweep. The size repair tried the same day did not work
   (tilting to large caps destroyed the signal in all 25 cases).
+- **Held-back alphas (2026-12-07):** 753 alphas passed every BRAIN performance test but were stopped by the
+  bot's own stricter gates; one (YPlO3m1A) was submitted fine. Every re-check while nothing is ready, the
+  best 40 (one per family) go to BRAIN's official check; those that pass become picks, those that fail are
+  remembered and not asked again.
 - **Regions:** Nike's account is USA-only (BRAIN: "Region EUR/ASI is not available", 2026-12-04).
 
 ### Idea library (2026-12-03)

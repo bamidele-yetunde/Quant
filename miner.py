@@ -47,6 +47,10 @@ SAME_IDEA_CORR = 0.6       # "same idea" / "near-copy" threshold for the Telegra
 REPEAT_CORR = 0.65         # a promising screen this close to a submitted/ready alpha is not tuned (2026-12-02)
 RECHECK_HOURS = 2          # re-check the whole ready list this often (and right after you submit)
 SPARES_MAX = 150           # earlier winners re-checked at the start of each run
+# held-back alphas (2026-12-07): 753 alphas passed every BRAIN performance test but were stopped by the
+# bot's own stricter gates (stability, losing years, its correlation estimate). One of them, YPlO3m1A, was
+# submitted fine. BRAIN's check now decides: HELD_BATCH of them per re-check, best first, one per family.
+HELD_BATCH = 40
 DAILY_PICKS = int(os.environ.get("MINER_DAILY_PICKS", "").strip() or 2)  # verified picks per day (user: 2)
 
 SCREEN_SHARPE = 1.0        # |Sharpe| needed to open a tuning family
@@ -368,6 +372,7 @@ class Miner:
         self._cat_queue: list[str] = []
         self._cat_done: dict[str, dict] = {}
         self._cat_thread: threading.Thread | None = None
+        self._spare_seen: set = set()  # alphas already re-checked this run
         self._recheck_thread: threading.Thread | None = None
         self._recheck_done: dict[str, list[str]] | None = None
         self.last_recheck = 0.0
@@ -568,7 +573,38 @@ class Miner:
                            "years": {}, "recent_sharpe": 0.0, "max_corr_submitted": 0.0, "max_corr_sent": 0.0,
                            "relation": info.get("relation") or "", "related": None,
                            "found": info.get("found") or utc_now(), "issued": True}
-        return sorted(spares.values(), key=lambda w: -(w.get("fitness") or 0))[:SPARES_MAX]
+        seen = self._spare_seen
+        spares = {a: w for a, w in spares.items() if a not in seen}
+        out = self.held_back(have | set(spares) | seen)
+        out += sorted(spares.values(), key=lambda w: -(w.get("fitness") or 0))[:SPARES_MAX - len(out)]
+        return out
+
+    def held_back(self, skip: set) -> list[dict]:
+        """Alphas that passed all of BRAIN's performance tests but were never sent (held back by the bot's own
+        gates), best Fitness first, one per family, not already failed BRAIN's check."""
+        failed = set(self.state.get("held_failed", []))
+        best: dict[str, dict] = {}
+        for r in self.tried.values():
+            a = r.get("alpha")
+            if not a or a in skip or a in failed or a in self.sent or r.get("error"):
+                continue
+            ch = r.get("checks") or {}
+            if not ch or any(v == "FAIL" for v in ch.values()):
+                continue
+            if (r.get("fitness") or 0) < self.min_fitness(r) or not (1.25 <= (r.get("sharpe") or 0) < 8):
+                continue
+            fam = r.get("family") or a
+            if fam not in best or (r.get("fitness") or 0) > (best[fam].get("fitness") or 0):
+                best[fam] = r
+        picks = sorted(best.values(), key=lambda r: -(r.get("fitness") or 0))[:HELD_BATCH]
+        return [{"id": r["alpha"], "key": r["key"], "family": r.get("family"), "idea": r.get("idea"),
+                 "kind": r.get("kind"), "scope": r["scope"], "settings": r["settings"], "expr": r["expr"],
+                 "sharpe": r.get("sharpe"), "fitness": r.get("fitness"), "turnover": r.get("turnover"),
+                 "returns": r.get("returns"), "drawdown": r.get("drawdown"), "margin": r.get("margin"),
+                 "stability": 1.0, "years": {}, "recent_sharpe": 0.0, "max_corr_submitted": 0.0,
+                 "max_corr_sent": 0.0, "relation": "🗄️ Held back earlier by the bot's stricter rules",
+                 "related": None, "found": utc_now(), "issued": False, "held": True,
+                 "why": self.why_of(r.get("idea"))} for r in picks]
 
     def start_recheck(self) -> None:
         """Re-run BRAIN's official check on every ready alpha in a background thread.
@@ -576,8 +612,9 @@ class Miner:
         The first re-check of each run also tries the spare alphas (earlier winners set aside)."""
         if self._recheck_thread and self._recheck_thread.is_alive():
             return
-        spares = [] if self._spares_checked else self.spare_alphas()
+        spares = [] if (self._spares_checked and self.ready) else self.spare_alphas()
         self._spares_checked = True
+        self._spare_seen |= {w["id"] for w in spares}
         if not self.ready and not spares:
             return
         self.last_recheck = time.time()
@@ -608,6 +645,9 @@ class Miner:
         if out is None:
             return
         back = [w for a, w in self._spares.items() if out.get(a) == [] and a not in self.submitted]
+        held_bad = [a for a, w in self._spares.items() if w.get("held") and out.get(a)]
+        if held_bad:
+            self.state["held_failed"] = (self.state.get("held_failed", []) + held_bad)[-5000:]
         self._spares = {}
         if back:
             for w in back:
