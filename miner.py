@@ -64,10 +64,10 @@ COMBO_PAIRS = 400
 # fresh combos (2026-12-07): the sweep finds signals in new fields that are real but too weak alone
 # (Fitness 0.4-0.9). Combining 2-3 of them from different fields/datasets lifts Fitness, and because none
 # of the fields is used by a submitted alpha, the result shouldn't be a copy. Queued every hour.
-FRESH_SINCE = "2026-12-07"
+FRESH_SINCE = os.environ.get("MINER_FRESH_SINCE", "").strip() or "2026-11-01"
 FRESH_MIN_SHARPE = 0.9
 FRESH_MIN_FITNESS = 0.35
-FRESH_PER_HOUR = 30
+FRESH_PER_HOUR = 45
 GATE_TOP_N = 3             # best variants of a finished family that go through the gates
 CONCURRENCY = 3            # BRAIN's simulation concurrency limit
 MIN_COVERAGE = 0.30
@@ -926,7 +926,7 @@ class Miner:
             f = r["field"]
             if f not in best or abs(r["fitness"]) > abs(best[f]["fitness"]):
                 best[f] = r
-        return sorted(best.values(), key=lambda r: -abs(r["fitness"]))[:40]
+        return sorted(best.values(), key=lambda r: -abs(r["fitness"]))[:60]
 
     def fresh_combo_specs(self) -> list[dict]:
         """Pairs (and a few triples) of fresh signals, different fields, different datasets preferred."""
