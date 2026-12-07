@@ -61,6 +61,13 @@ SIZE_RESCUE_MAX = 25       # earlier families size-repaired per run (4 simulatio
 COMBO_MIN_SHARPE = 0.9
 COMBO_PER_DATASET = 8
 COMBO_PAIRS = 400
+# fresh combos (2026-12-07): the sweep finds signals in new fields that are real but too weak alone
+# (Fitness 0.4-0.9). Combining 2-3 of them from different fields/datasets lifts Fitness, and because none
+# of the fields is used by a submitted alpha, the result shouldn't be a copy. Queued every hour.
+FRESH_SINCE = "2026-12-07"
+FRESH_MIN_SHARPE = 0.9
+FRESH_MIN_FITNESS = 0.35
+FRESH_PER_HOUR = 30
 GATE_TOP_N = 3             # best variants of a finished family that go through the gates
 CONCURRENCY = 3            # BRAIN's simulation concurrency limit
 MIN_COVERAGE = 0.30
@@ -902,6 +909,82 @@ class Miner:
                                    fields_used=[x for x in (a.get("field"), b.get("field")) if x]))
         return specs
 
+    def fresh_pool(self) -> list[dict]:
+        """Best result per new field (found since FRESH_SINCE, not used by any submitted alpha)."""
+        best: dict[str, dict] = {}
+        for r in self.tried.values():
+            if r.get("scope") != PRIMARY_SCOPE or r.get("kind") not in ("screen", "variant", "library", "boost"):
+                continue
+            if r.get("error") or r.get("sharpe") is None or r.get("fitness") is None:
+                continue
+            if str(r.get("ts", "")) < FRESH_SINCE or not r.get("field") or r["field"] in self.submitted_fields:
+                continue
+            if abs(r["sharpe"]) < FRESH_MIN_SHARPE or abs(r["fitness"]) < FRESH_MIN_FITNESS or abs(r["sharpe"]) > 8:
+                continue
+            if abs(r.get("turnover") or 0) > 0.6:
+                continue
+            f = r["field"]
+            if f not in best or abs(r["fitness"]) > abs(best[f]["fitness"]):
+                best[f] = r
+        return sorted(best.values(), key=lambda r: -abs(r["fitness"]))[:40]
+
+    def fresh_combo_specs(self) -> list[dict]:
+        """Pairs (and a few triples) of fresh signals, different fields, different datasets preferred."""
+        pool = self.fresh_pool()
+        if len(pool) < 2:
+            return []
+
+        def signed(r):
+            return r["expr"] if r["sharpe"] > 0 else f"-({r['expr']})"
+
+        def spec(parts):
+            e = " + ".join(f"rank({signed(r)})" for r in parts)
+            if e.count("(") > 60:
+                return None
+            a = parts[0]
+            return make_spec("combo", e, PRIMARY_SCOPE, max(r["settings"]["decay"] for r in parts),
+                             a["settings"]["neutralization"], category=a.get("category"), dataset=a.get("dataset"),
+                             idea="fresh:" + "+".join(r["key"][:6] for r in parts),
+                             fields_used=[r["field"] for r in parts])
+
+        groups = []
+        for i, a in enumerate(pool):
+            for b in pool[i + 1:]:
+                if a["field"] == b["field"]:
+                    continue
+                bonus = 0.3 if a.get("dataset") != b.get("dataset") else 0.0
+                groups.append((abs(a["fitness"]) + abs(b["fitness"]) + bonus, [a, b]))
+        top_ds = []  # triples: the best signal of each of the top datasets
+        for r in pool:
+            if r.get("dataset") not in {x.get("dataset") for x in top_ds}:
+                top_ds.append(r)
+        for i in range(len(top_ds)):
+            for j in range(i + 1, len(top_ds)):
+                for k in range(j + 1, min(len(top_ds), 6)):
+                    parts = [top_ds[i], top_ds[j], top_ds[k]]
+                    groups.append((sum(abs(r["fitness"]) for r in parts) + 0.3, parts))
+        groups.sort(key=lambda g: -g[0])
+        out, used = [], {}
+        for _, parts in groups:
+            if any(used.get(r["field"], 0) >= 5 for r in parts):  # spread across signals
+                continue
+            sp = spec(parts)
+            if sp and sp["key"] not in self.tried and sp["key"] not in self.inflight:
+                out.append(sp)
+                for r in parts:
+                    used[r["field"]] = used.get(r["field"], 0) + 1
+            if len(out) >= FRESH_PER_HOUR:
+                break
+        return out
+
+    def queue_fresh_combos(self) -> None:
+        queued = {sp["key"] for sp in self.priority}
+        new = [sp for sp in self.fresh_combo_specs() if sp["key"] not in queued]
+        if new:
+            self.priority.extend(new)
+            log(f"fresh combos: {len(new)} combinations of new-field signals queued "
+                f"({len(self.fresh_pool())} signals in the pool)")
+
     def candidates(self):
         """Every screen, in search order: seeds, template pass 1 over every field, combinations, later passes.
         2026-12-02: combos moved after pass 1. They are built from old near misses, and on 12-02 all 11
@@ -1476,6 +1559,10 @@ class Miner:
         except B.BrainError as e:
             log(f"daily pick postponed: {e}")
         self.daily_report()
+        try:
+            self.queue_fresh_combos()
+        except Exception as e:  # never let this stop the miner
+            log(f"fresh combos skipped: {e}")
         self.check_families()
         self.save_misc()
 
