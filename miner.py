@@ -46,6 +46,11 @@ MAX_CORRELATION = 0.7      # gate 4: daily-PnL correlation with submitted alphas
 SAME_IDEA_CORR = 0.6       # "same idea" / "near-copy" threshold for the Telegram headers
 REPEAT_CORR = 0.65         # a promising screen this close to a submitted/ready alpha is not tuned (2026-12-02)
 RECHECK_HOURS = 2          # re-check the whole ready list this often (and right after you submit)
+# patterns (2026-12-08): the structure of every submitted alpha (it passed BRAIN) applied to fields from
+# data no submitted alpha uses: same proven shape, new signal, so not a copy.
+PATTERN_FIELDS = 6         # new fields tried per pattern per run
+PATTERN_MIN_COVERAGE = 0.5
+PATTERN_BASE = {"close", "open", "high", "low", "vwap", "volume", "returns", "cap", "adv20", "sharesout"}
 SPARES_MAX = 150           # earlier winners re-checked at the start of each run
 # held-back alphas (2026-12-07): 753 alphas passed every BRAIN performance test but were stopped by the
 # bot's own stricter gates (stability, losing years, its correlation estimate). One of them, YPlO3m1A, was
@@ -766,7 +771,8 @@ class Miner:
             code = ((a.get("regular") or {}).get("code")) or ""
             tokens = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", code))
             subs[a["id"]] = {"date": a.get("dateSubmitted"), "fields": sorted(tokens & known) if known else [],
-                             "tokens": sorted(tokens)}
+                             "tokens": sorted(tokens), "code": code, "settings": a.get("settings") or {},
+                             "fitness": (a.get("is") or {}).get("fitness")}
         new = [i for i in subs if i not in self.submitted]
         self.submitted = subs
         self.submitted_fields = set().union(*(set(s["fields"]) for s in subs.values())) if subs else set()
@@ -1050,6 +1056,7 @@ class Miner:
         combo winners were copies (corr 0.77-0.95) of alphas already submitted; new fields come first."""
         yield from self.seed_specs()
         yield from self.library_specs()  # 2026-12-03: hypothesis-led ideas first, in every region
+        yield from self.pattern_specs()  # 2026-12-08: proven structures of submitted alphas, on new data
         yield from self.sweep_specs()    # 2026-12-07: one quick screen for every field never tested
         passes = sorted({t["pass"] for t in TEMPLATES.values()})
         for p in passes:
@@ -1069,6 +1076,69 @@ class Miner:
         """True if a submitted alpha uses this field or a sibling of it (2026-12-08: most copies this week
         came from siblings of fields already submitted, e.g. other implied-volatility windows)."""
         return bool(fid) and (fid in self.submitted_fields or field_stem(fid) in self.submitted_stems)
+
+    def submitted_patterns(self) -> list[dict]:
+        """One-field submitted alphas turned into templates: the field (and its vec_ wrapper) becomes {x}."""
+        out, seen = [], set()
+        subs = sorted(self.submitted.items(), key=lambda kv: -(kv[1].get("fitness") or 0))
+        for aid, sub in subs:
+            code = sub.get("code") or ""
+            fields = [f for f in sub.get("fields") or [] if f not in PATTERN_BASE]  # price/volume = structure
+            if len(fields) != 1 or not code:
+                continue
+            f = fields[0]
+            t = re.sub(rf"vec_(avg|sum)\(\s*{re.escape(f)}\s*\)", "{x}", code)
+            t = re.sub(rf"\b{re.escape(f)}\b", "{x}", t)
+            if "{x}" not in t or t in seen:
+                continue
+            seen.add(t)
+            out.append({"id": aid, "template": t, "settings": sub.get("settings") or {}})
+        return out
+
+    def pattern_specs(self):
+        """Every submitted alpha's structure applied to new data (fields no submitted alpha or sibling uses),
+        signals the sweep already saw first, then the best-covered untested fields, datasets taking turns."""
+        pats = self.submitted_patterns()
+        if not pats:
+            return
+        seen_sharpe: dict[str, float] = {}
+        for r in self.tried.values():
+            if r.get("field") and not r.get("error") and r.get("sharpe") is not None:
+                seen_sharpe[r["field"]] = max(seen_sharpe.get(r["field"], 0), abs(r["sharpe"]))
+        log(f"patterns: {len(pats)} structures from your submitted alphas, applied to new data")
+        for pat in pats:
+            st = pat["settings"]
+            sid = f"{st.get('region', 'USA')}/{st.get('delay', 1)}/{st.get('universe', 'TOP3000')}"
+            if sid not in self.scopes:
+                sid = PRIMARY_SCOPE if PRIMARY_SCOPE in self.scopes else self.scopes[0]
+            cat = self.catalogs.get(sid, {})
+            by_ds: dict[str, list] = {}
+            for fid, f in cat.items():
+                if self.near_submitted(fid) or (f.get("coverage") or 0) < PATTERN_MIN_COVERAGE:
+                    continue
+                by_ds.setdefault(f["dataset"], []).append(
+                    (-seen_sharpe.get(fid, 0), -(f.get("coverage") or 0), fid, f))
+            queues = {ds: deque(sorted(v)) for ds, v in by_ds.items()}
+            picked = 0
+            while queues and picked < PATTERN_FIELDS:
+                for ds in sorted(queues, key=lambda d: queues[d][0][:2] if queues[d] else (0, 0)):
+                    if picked >= PATTERN_FIELDS:
+                        break
+                    q = queues[ds]
+                    _, _, fid, f = q.popleft()
+                    if not q:
+                        del queues[ds]
+                    x = field_expr(f)
+                    if x is None:
+                        continue
+                    expr = pat["template"].replace("{x}", x)
+                    if expr.count("(") > 60:
+                        continue
+                    picked += 1
+                    yield make_spec("pattern", expr, sid, st.get("decay", 4),
+                                    st.get("neutralization", "INDUSTRY"), st.get("truncation", 0.08),
+                                    field=fid, dataset=f["dataset"], category=f.get("category"),
+                                    idea=f"pattern:{pat['id']}")
 
     def sweep_specs(self):
         """One screen per never-tested field, every dataset taking turns (self.order), primary scope only."""
@@ -1176,7 +1246,7 @@ class Miner:
             log(f"    {rec.get('template') or rec.get('idea', '')}: {rec['expr']}  "
                 f"(decay {rec['settings']['decay']}, {rec['settings']['neutralization']})", private=True)
         # open a tuning family before recording, so a hard stop cannot lose it
-        promising = (rec["kind"] in ("screen", "seed", "combo", "library") and not rec.get("error")
+        promising = (rec["kind"] in ("screen", "seed", "combo", "library", "pattern") and not rec.get("error")
                      and abs(rec.get("sharpe") or 0) >= SCREEN_SHARPE)
         if promising:
             rep_of = self.repeat_of(rec)

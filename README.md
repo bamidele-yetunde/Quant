@@ -425,6 +425,12 @@ work from different copies of the progress and overwrite each other. Disable the
   bot's own stricter gates; one (YPlO3m1A) was submitted fine. Every re-check while nothing is ready, the
   best 40 (one per family) go to BRAIN's official check; those that pass become picks, those that fail are
   remembered and not asked again.
+- **Patterns from submitted alphas (2026-12-08):** each submitted alpha built on one signal field becomes a
+  template (the field becomes `{x}`; price/volume fields are part of the structure). The template is applied
+  to 6 fields per run from data no submitted alpha (or a sibling field) uses, datasets taking turns,
+  fields the sweep already saw a signal in first. Same proven shape, new signal.
+- **Sibling fields (2026-12-08):** fields that are the same measure as a submitted alpha's field over
+  another window, or call vs put, are skipped everywhere; they produced most of the week's copies.
 - **Regions:** Nike's account is USA-only (BRAIN: "Region EUR/ASI is not available", 2026-12-04).
 
 ### Idea library (2026-12-03)
