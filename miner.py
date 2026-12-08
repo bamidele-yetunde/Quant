@@ -332,7 +332,7 @@ def field_stem(fid: str) -> str:
     """A field's family: the same measure over another window/horizon or for calls instead of puts
     (implied_volatility_call_60 ~ implied_volatility_put_120). Such siblings behave alike."""
     x = re.sub(r"\d+", "#", fid.lower())
-    return re.sub(r"(^|_)(call|put)(_|$)", r"cp", x)
+    return re.sub(r"(^|_)(call|put)(_|$)", lambda m: m.group(1) + "cp" + m.group(3), x)
 
 
 def alpha_link(aid: str) -> str:
