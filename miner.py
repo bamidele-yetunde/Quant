@@ -328,6 +328,13 @@ def num(v, nd=2) -> str:
     return "n/a" if v is None else f"{v:.{nd}f}"
 
 
+def field_stem(fid: str) -> str:
+    """A field's family: the same measure over another window/horizon or for calls instead of puts
+    (implied_volatility_call_60 ~ implied_volatility_put_120). Such siblings behave alike."""
+    x = re.sub(r"\d+", "#", fid.lower())
+    return re.sub(r"(^|_)(call|put)(_|$)", r"cp", x)
+
+
 def alpha_link(aid: str) -> str:
     """Page on the BRAIN website where this alpha can be reviewed and submitted."""
     return f"https://platform.worldquantbrain.com/alpha/{aid}"
@@ -361,6 +368,7 @@ class Miner:
         self.pnl: dict[str, dict] = {k: dict(v) for k, v in load_json(STATE_DIR / "pnl_cache.json", {}).items()}
         self.submitted: dict[str, dict] = {}
         self.submitted_fields: set[str] = set()
+        self.submitted_stems: set[str] = set()
         self.catalogs: dict[str, dict[str, dict]] = {}
         self.order: list[str] = []
         self.inflight: set[str] = set()
@@ -708,7 +716,7 @@ class Miner:
                 ds_count[ds] = ds_count.get(ds, 0) + 1
 
         def bucket(fid):  # 2026-12-02: no longer parks whole "crowded" datasets at the end (it starved the
-            return 1 if fid in self.submitted_fields else 0  # big fundamental/analyst sets); exact fields only
+            return 1 if self.near_submitted(fid) else 0  # big fundamental/analyst sets); exact fields only
 
         order = self.steer_by_yield(order, ds_of)
         self.order = sorted(order, key=bucket)  # sort is stable: keeps the interleaving
@@ -762,6 +770,7 @@ class Miner:
         new = [i for i in subs if i not in self.submitted]
         self.submitted = subs
         self.submitted_fields = set().union(*(set(s["fields"]) for s in subs.values())) if subs else set()
+        self.submitted_stems = {field_stem(f) for f in self.submitted_fields}
         for aid in subs:
             if aid not in self.pnl:
                 try:
@@ -881,7 +890,7 @@ class Miner:
                 rx = re.compile(idea["fields"], re.I)
                 found = []
                 for fid, f in cat.items():
-                    if not rx.search(fid) or fid in self.submitted_fields:  # never reuse a submitted alpha's data
+                    if not rx.search(fid) or self.near_submitted(fid):  # never reuse a submitted alpha's data
                         continue
                     x = field_expr(f)
                     if x is None:
@@ -916,7 +925,7 @@ class Miner:
             fails = set(B.failed_checks(r.get("checks", {})))
             if not fails or not fails <= SIGNAL_CHECKS:
                 continue
-            if r.get("field") and r["field"] in self.submitted_fields:
+            if r.get("field") and self.near_submitted(r["field"]):
                 continue
             idea = r.get("idea") or r.get("field") or r["key"]
             if idea not in best or fit > abs(best[idea]["fitness"]):
@@ -957,7 +966,7 @@ class Miner:
                 continue
             if r.get("error") or r.get("sharpe") is None or r.get("fitness") is None:
                 continue
-            if str(r.get("ts", "")) < FRESH_SINCE or not r.get("field") or r["field"] in self.submitted_fields:
+            if str(r.get("ts", "")) < FRESH_SINCE or not r.get("field") or self.near_submitted(r["field"]):
                 continue
             if abs(r["sharpe"]) < FRESH_MIN_SHARPE or abs(r["fitness"]) < FRESH_MIN_FITNESS or abs(r["sharpe"]) > 8:
                 continue
@@ -1056,13 +1065,19 @@ class Miner:
                             if spec:
                                 yield spec
 
+    def near_submitted(self, fid: str | None) -> bool:
+        """True if a submitted alpha uses this field or a sibling of it (2026-12-08: most copies this week
+        came from siblings of fields already submitted, e.g. other implied-volatility windows)."""
+        return bool(fid) and (fid in self.submitted_fields or field_stem(fid) in self.submitted_stems)
+
     def sweep_specs(self):
         """One screen per never-tested field, every dataset taking turns (self.order), primary scope only."""
         tested = {r.get("field") for r in self.tried.values() if r.get("field")}
         sid = PRIMARY_SCOPE if PRIMARY_SCOPE in self.scopes else (self.scopes[0] if self.scopes else None)
         if sid is None or SWEEP_TEMPLATE not in TEMPLATES:
             return
-        left = [fid for fid in self.order if fid not in tested and fid in self.catalogs.get(sid, {})]
+        left = [fid for fid in self.order if fid not in tested and fid in self.catalogs.get(sid, {})
+                and not self.near_submitted(fid)]
         if left:
             log(f"sweep: {len(left)} fields never tested; one quick screen each ({SWEEP_TEMPLATE}, {sid})")
         for fid in left:
