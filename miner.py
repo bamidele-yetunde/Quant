@@ -961,7 +961,13 @@ class Miner:
                 continue
             if abs(r["sharpe"]) < FRESH_MIN_SHARPE or abs(r["fitness"]) < FRESH_MIN_FITNESS or abs(r["sharpe"]) > 8:
                 continue
-            if abs(r.get("turnover") or 0) > 0.6:
+            if abs(r.get("turnover") or 0) > 0.6 or abs(r["sharpe"]) > 4:  # >4 is a data artefact
+                continue
+            if (r.get("checks") or {}).get("CONCENTRATED_WEIGHT") == "FAIL":
+                continue
+            cov = max((c.get(r["field"], {}).get("coverage") or 0) for c in self.catalogs.values()) \
+                if self.catalogs else 1.0
+            if cov < 0.6:
                 continue
             f = r["field"]
             if f not in best or abs(r["fitness"]) > abs(best[f]["fitness"]):
@@ -978,7 +984,11 @@ class Miner:
             return r["expr"] if r["sharpe"] > 0 else f"-({r['expr']})"
 
         def spec(parts):
-            e = " + ".join(f"rank({signed(r)})" for r in parts)
+            # add(..., filter=true) treats a missing value as 0, so a stock missing one signal still gets
+            # the others; a plain "+" left it blank and piled the weight on a few stocks (12-07 night).
+            e = f"rank({signed(parts[0])})"
+            for r in parts[1:]:
+                e = f"add({e}, rank({signed(r)}), filter=true)"
             if e.count("(") > 60:
                 return None
             a = parts[0]
@@ -1077,6 +1087,12 @@ class Miner:
         return None
 
     def next_spec(self) -> dict | None:
+        # 2026-12-08: overnight, families and combos took every slot and the 10 new library ideas never ran.
+        self._turn = getattr(self, "_turn", 0) + 1
+        if self._turn % 3 == 0 and self.gen is not None:
+            s = self._next_from_gen()
+            if s:
+                return s
         for fam in self.fam_active.values():  # finish promising ideas first
             for s in fam["specs"]:
                 if s["key"] not in self.tried and s["key"] not in self.inflight:
@@ -1085,6 +1101,9 @@ class Miner:
             s = self.resolve(self.priority.popleft())
             if s:
                 return s
+        return self._next_from_gen()
+
+    def _next_from_gen(self) -> dict | None:
         if self.gen is None:
             return None
         while True:
