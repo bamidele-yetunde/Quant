@@ -11,11 +11,13 @@ on:
   # (it may push but not dispatch: 403; GitHub's schedule doesn't fire on this account). Checkout uses main.
   push:
     branches: [kick]
+  # 2026-12-09: GitHub fires these hours late (seen at 16:17, 21:13, 00:18 UTC) and they then do nothing.
+  # More slots, off the top of the hour (GitHub's busiest moment), give more chances to land in 08:00-19:30
+  # Lagos. A slot that lands while a run is going only queues one follow-on run; outside the day it does nothing.
+  # The PC task "Quant miner morning start" (kick_miner.ps1) is the dependable 08:05 start.
   schedule:
-    - cron: "5 7 * * *"    # 08:05 Lagos  - morning start
-    - cron: "41 7 * * *"   # 08:41 Lagos  - backup if GitHub skips the 08:05
-    - cron: "5 13 * * *"   # 14:05 Lagos  - safety net if the chain broke
-    - cron: "41 13 * * *"  # 14:41 Lagos  - safety net
+    - cron: "17 6-18 * * *"  # every hour at :17, 07:17-19:17 Lagos
+    - cron: "47 6-18 * * *"  # and at :47
   workflow_dispatch:
     inputs:
       minutes:
