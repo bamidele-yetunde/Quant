@@ -42,9 +42,9 @@ MIN_FITNESS_D0 = 1.3       # gate 1 (Delay 0 has stricter cutoffs)
 MIN_STABILITY = 0.34       # gate 2: share of family variants with Sharpe >= SCREEN_SHARPE
 MAX_BAD_YEARS = 1          # gate 3: losing calendar years allowed
 MIN_RECENT_SHARPE = 0.5    # gate 3: Sharpe over the last 2 years
-MAX_CORRELATION = 0.6      # gate 4: daily-PnL correlation with submitted alphas
+MAX_CORRELATION = 0.7      # gate 4: daily-PnL correlation with submitted alphas
 SAME_IDEA_CORR = 0.6       # "same idea" / "near-copy" threshold for the Telegram headers
-REPEAT_CORR = 0.6          # a promising screen this close to a submitted/ready alpha is not tuned (2026-12-02)
+REPEAT_CORR = 0.65         # a promising screen this close to a submitted/ready alpha is not tuned (2026-12-02)
 RECHECK_HOURS = 2          # re-check the whole ready list this often (and right after you submit)
 # patterns (2026-12-08): the structure of every submitted alpha (it passed BRAIN) applied to fields from
 # data no submitted alpha uses: same proven shape, new signal, so not a copy.
@@ -104,10 +104,11 @@ SCOPES = _env("MINER_SCOPES", "USA/1/TOP3000,USA/1/TOP1000,USA/0/TOP3000")
 PRIMARY_SCOPE = "USA/1/TOP3000"
 # 2026-12-07: only 427 of 3,960 fields had ever been tested (15 simulations each). Before the full template
 # passes, every untested field gets ONE quick screen in the primary scope; only promising ones are tuned.
-# 2026-12-09: of ~180 good alphas thrown out as copies since 12-06, 112 matched MPgrNRPn
-# (group_rank(pv13_com_rk_au, industry) * group_rank(-ts_sum(returns, 3), industry)). Its two ingredients,
-# relationship data (pv13) and short-term reversal, are no longer used in new searches.
-CROWDED = re.compile(r"\bpv13_|ts_sum\(\s*returns")
+# 2026-12-09: short-term reversal (ts_sum(returns, w)) without relationship data: 951 simulations, 0 alphas
+# sent, 121 thrown out as copies (mostly of MPgrNRPn). It is no longer used in new searches. Relationship
+# data (pv13) stays: 1,484 simulations, 40 sent (the best rate of any source), only 5 copies.
+# The correlation limit stays 0.7: on 12-08 BRAIN accepted RR9awzMn and 3q1npV0X at 0.67 and 0.69.
+CROWDED = re.compile(r"ts_sum\(\s*returns")
 # A good alpha that still repeats a submitted one is retried with that alpha's part removed:
 # regression_neut(new, submitted formula) keeps only what the submitted alpha doesn't already have.
 ORTHO_BACKLOG = 40
@@ -1083,19 +1084,22 @@ class Miner:
     @staticmethod
     def crowded(spec: dict) -> bool:
         e = spec.get("expr") or ""
-        return "regression_neut(" not in e and bool(CROWDED.search(e))
+        if str(spec.get("idea") or "").startswith("ortho:") or "pv13_" in e:
+            return False
+        return bool(CROWDED.search(e))
 
     def queue_ortho(self, rec: dict, other: str) -> bool:
         """Retry a good alpha that repeats submitted alpha `other`, with `other`'s part regressed out."""
         if rec.get("kind") == "ortho" or other not in self.submitted:
             return False
-        if "regression_neut" in self._bad_ops:
-            return False
         code = (self.submitted[other].get("code") or "").strip()
         if not code or ";" in code or "\n" in code or re.search(r"^\s*[A-Za-z_]\w*\s*=(?!=)", code):
             return False  # multi-line formulas can't be nested
         e = rec["expr"] if (rec.get("sharpe") or 0) > 0 else f"-({rec['expr']})"
-        expr = f"regression_neut({e}, {code})"
+        if "regression_neut" not in self._bad_ops:
+            expr = f"regression_neut({e}, {code})"
+        else:  # unproven on this account; if BRAIN refuses it, lean against the copied alpha instead
+            expr = f"rank({e}) - 0.5 * rank({code})"
         if expr.count("(") > 60:
             return False
         s = rec["settings"]
@@ -1218,6 +1222,8 @@ class Miner:
         k = spec["key"]
         if k in self.inflight or self.crowded(spec):
             return None
+        if "regression_neut(" in spec.get("expr", "") and "regression_neut" in self._bad_ops:
+            return None
         rec = self.tried.get(k)
         if rec is None:
             return spec
@@ -1305,7 +1311,7 @@ class Miner:
         if rec.get("kind") == "ortho" and "regression_neut" in (rec.get("error") or "") \
                 and "operator" in (rec.get("error") or ""):
             self._bad_ops.add("regression_neut")
-            log("ortho: BRAIN does not allow regression_neut on this account; ortho retries stop")
+            log("ortho: BRAIN does not allow regression_neut on this account; retries switch to a partial hedge")
         promising = (rec["kind"] in ("screen", "seed", "combo", "library", "pattern", "ortho")
                      and not rec.get("error")
                      and abs(rec.get("sharpe") or 0) >= SCREEN_SHARPE)
@@ -1440,7 +1446,10 @@ class Miner:
 
         cands = sorted((r for r in ok if self.gate1(r)), key=lambda r: -(r.get("fitness") or 0))[:GATE_TOP_N]
         if not cands:
-            # 2026-12-09: concentration repair (285 simulations) and size repair (80) are off: none passed.
+            if fam["kind"] == "tune" and stab >= MIN_STABILITY and self.repair_weight(ok, stab):
+                log(f"{tag}: strong but over-concentrated; repairing")
+                return "repairing"
+            # 2026-12-09: size repair is off (80 simulations, none passed).
             if fam["kind"] == "tune" and self.boost_fitness(ok, stab, fam["id"]):
                 log(f"{tag}: Sharpe is there but Fitness is short; trying smoother versions")
                 return "boosting"
@@ -1883,6 +1892,7 @@ class Miner:
         self._bad_ops = self.bad_operators()
         for fam in self.fam_active.values():  # 2026-12-09: drop pending work on the crowded ingredients
             fam["specs"] = [s for s in fam["specs"] if s["key"] in self.tried or not self.crowded(s)]
+        self.rescue_weight_failures()
         self.rescue_fitness_failures()
         try:
             self.queue_ortho_backlog()

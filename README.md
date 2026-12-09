@@ -442,13 +442,14 @@ ideas by how often they have been promising so far (it learns which hypotheses w
 carry the idea's reason as a 💡 line. `python miner.py status` shows the scoreboard per idea and region.
 To add an idea: edit `library_src/ideas.json`, run `python vault.py seal`, commit `ideas_library.enc`.
 
-### 2026-12-09: fewer copies
-- Of ~180 good alphas thrown out as copies since 12-06, 112 matched one submitted alpha, MPgrNRPn
-  (relationship data x short-term reversal). New searches no longer use either ingredient (`CROWDED`).
-- A good alpha that still repeats a submitted one is retried once as `regression_neut(new, submitted formula)`
-  (kind `ortho`), keeping only the part the submitted alpha doesn't have. At each start, up to 40 earlier
-  good alphas that were dropped as repeats get this retry.
-- Alphas are sent only below 0.6 correlation with every submitted alpha (was 0.7).
-- Switched off, as none of their simulations passed: the idea library, concentration repair, size repair.
+### 2026-12-09: fewer copies (checked against the full history)
+- Short-term reversal without relationship data (`CROWDED`): 951 simulations, 0 sent, 121 copies, mostly of
+  MPgrNRPn. No longer searched. Relationship data (pv13) stays: 1,484 simulations, 40 sent, the best rate.
+- A good alpha that repeats a submitted one is retried once with that alpha's part removed (kind `ortho`):
+  `regression_neut(new, submitted formula)`, or `rank(new) - 0.5 * rank(submitted)` if BRAIN refuses
+  regression_neut (unproven on this account). At each start, up to 40 earlier dropped repeats get this retry.
+- The correlation limit stays 0.7: on 12-08 BRAIN accepted RR9awzMn and 3q1npV0X at 0.67 and 0.69.
+- Off, as none of their simulations ever passed: the idea library (324), size repair (80).
+  Concentration repair stays (7 sent from 458 all-time).
 - The encrypted state is stored as raw bytes; GitHub's push protection refused a save on 12-08 (a false
   match in the base64 text). Old files still load. If a save fails anyway, the run keeps the file as a download.
