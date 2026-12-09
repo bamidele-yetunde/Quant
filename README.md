@@ -441,3 +441,14 @@ screens every library idea in every search area whose region it suits, before th
 ideas by how often they have been promising so far (it learns which hypotheses work where). Winners and picks
 carry the idea's reason as a 💡 line. `python miner.py status` shows the scoreboard per idea and region.
 To add an idea: edit `library_src/ideas.json`, run `python vault.py seal`, commit `ideas_library.enc`.
+
+### 2026-12-09: fewer copies
+- Of ~180 good alphas thrown out as copies since 12-06, 112 matched one submitted alpha, MPgrNRPn
+  (relationship data x short-term reversal). New searches no longer use either ingredient (`CROWDED`).
+- A good alpha that still repeats a submitted one is retried once as `regression_neut(new, submitted formula)`
+  (kind `ortho`), keeping only the part the submitted alpha doesn't have. At each start, up to 40 earlier
+  good alphas that were dropped as repeats get this retry.
+- Alphas are sent only below 0.6 correlation with every submitted alpha (was 0.7).
+- Switched off, as none of their simulations passed: the idea library, concentration repair, size repair.
+- The encrypted state is stored as raw bytes; GitHub's push protection refused a save on 12-08 (a false
+  match in the base64 text). Old files still load. If a save fails anyway, the run keeps the file as a download.

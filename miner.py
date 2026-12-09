@@ -42,9 +42,9 @@ MIN_FITNESS_D0 = 1.3       # gate 1 (Delay 0 has stricter cutoffs)
 MIN_STABILITY = 0.34       # gate 2: share of family variants with Sharpe >= SCREEN_SHARPE
 MAX_BAD_YEARS = 1          # gate 3: losing calendar years allowed
 MIN_RECENT_SHARPE = 0.5    # gate 3: Sharpe over the last 2 years
-MAX_CORRELATION = 0.7      # gate 4: daily-PnL correlation with submitted alphas
+MAX_CORRELATION = 0.6      # gate 4: daily-PnL correlation with submitted alphas
 SAME_IDEA_CORR = 0.6       # "same idea" / "near-copy" threshold for the Telegram headers
-REPEAT_CORR = 0.65         # a promising screen this close to a submitted/ready alpha is not tuned (2026-12-02)
+REPEAT_CORR = 0.6          # a promising screen this close to a submitted/ready alpha is not tuned (2026-12-02)
 RECHECK_HOURS = 2          # re-check the whole ready list this often (and right after you submit)
 # patterns (2026-12-08): the structure of every submitted alpha (it passed BRAIN) applied to fields from
 # data no submitted alpha uses: same proven shape, new signal, so not a copy.
@@ -104,6 +104,13 @@ SCOPES = _env("MINER_SCOPES", "USA/1/TOP3000,USA/1/TOP1000,USA/0/TOP3000")
 PRIMARY_SCOPE = "USA/1/TOP3000"
 # 2026-12-07: only 427 of 3,960 fields had ever been tested (15 simulations each). Before the full template
 # passes, every untested field gets ONE quick screen in the primary scope; only promising ones are tuned.
+# 2026-12-09: of ~180 good alphas thrown out as copies since 12-06, 112 matched MPgrNRPn
+# (group_rank(pv13_com_rk_au, industry) * group_rank(-ts_sum(returns, 3), industry)). Its two ingredients,
+# relationship data (pv13) and short-term reversal, are no longer used in new searches.
+CROWDED = re.compile(r"\bpv13_|ts_sum\(\s*returns")
+# A good alpha that still repeats a submitted one is retried with that alpha's part removed:
+# regression_neut(new, submitted formula) keeps only what the submitted alpha doesn't already have.
+ORTHO_BACKLOG = 40
 SWEEP_TEMPLATE = os.environ.get("MINER_SWEEP_TEMPLATE", "").strip() or "volgate"
 
 # ------------------------------------------------------------------ templates
@@ -385,7 +392,8 @@ class Miner:
         self._cat_queue: list[str] = []
         self._cat_done: dict[str, dict] = {}
         self._cat_thread: threading.Thread | None = None
-        self._spare_seen: set = set()  # alphas already re-checked this run
+        self._spare_seen: set = set()
+        self._bad_ops: set = set()  # alphas already re-checked this run
         self._recheck_thread: threading.Thread | None = None
         self._recheck_done: dict[str, list[str]] | None = None
         self.last_recheck = 0.0
@@ -978,7 +986,7 @@ class Miner:
                 continue
             if abs(r.get("turnover") or 0) > 0.6 or abs(r["sharpe"]) > 4:  # >4 is a data artefact
                 continue
-            if (r.get("checks") or {}).get("CONCENTRATED_WEIGHT") == "FAIL":
+            if (r.get("checks") or {}).get("CONCENTRATED_WEIGHT") == "FAIL" or CROWDED.search(r["expr"]):
                 continue
             cov = max((c.get(r["field"], {}).get("coverage") or 0) for c in self.catalogs.values()) \
                 if self.catalogs else 1.0
@@ -1055,7 +1063,7 @@ class Miner:
         2026-12-02: combos moved after pass 1. They are built from old near misses, and on 12-02 all 11
         combo winners were copies (corr 0.77-0.95) of alphas already submitted; new fields come first."""
         yield from self.seed_specs()
-        yield from self.library_specs()  # 2026-12-03: hypothesis-led ideas first, in every region
+        # 2026-12-09: the idea library is off (324 simulations since 12-02, none reached Fitness 1)
         yield from self.pattern_specs()  # 2026-12-08: proven structures of submitted alphas, on new data
         yield from self.sweep_specs()    # 2026-12-07: one quick screen for every field never tested
         passes = sorted({t["pass"] for t in TEMPLATES.values()})
@@ -1071,6 +1079,54 @@ class Miner:
                             spec = self.template_spec(tname, f, sid)
                             if spec:
                                 yield spec
+
+    @staticmethod
+    def crowded(spec: dict) -> bool:
+        e = spec.get("expr") or ""
+        return "regression_neut(" not in e and bool(CROWDED.search(e))
+
+    def queue_ortho(self, rec: dict, other: str) -> bool:
+        """Retry a good alpha that repeats submitted alpha `other`, with `other`'s part regressed out."""
+        if rec.get("kind") == "ortho" or other not in self.submitted:
+            return False
+        if "regression_neut" in self._bad_ops:
+            return False
+        code = (self.submitted[other].get("code") or "").strip()
+        if not code or ";" in code or "\n" in code or re.search(r"^\s*[A-Za-z_]\w*\s*=(?!=)", code):
+            return False  # multi-line formulas can't be nested
+        e = rec["expr"] if (rec.get("sharpe") or 0) > 0 else f"-({rec['expr']})"
+        expr = f"regression_neut({e}, {code})"
+        if expr.count("(") > 60:
+            return False
+        s = rec["settings"]
+        spec = make_spec("ortho", expr, rec["scope"], s["decay"], s["neutralization"], s.get("truncation", 0.08),
+                         category=rec.get("category"), dataset=rec.get("dataset"), field=rec.get("field"),
+                         idea=f"ortho:{other}:{rec.get('idea') or rec['key'][:6]}",
+                         fields_used=rec.get("fields_used"))
+        if spec["key"] in self.tried or spec["key"] in self.inflight:
+            return False
+        self.priority.appendleft(spec)
+        return True
+
+    def queue_ortho_backlog(self) -> None:
+        """The best recent alphas that passed BRAIN's tests but were dropped as repeats get one retry each."""
+        recs = [r for r in self.tried.values()
+                if str(r.get("ts", "")) >= "2026-12-01" and r.get("alpha") and not r.get("error")
+                and r.get("kind") != "ortho" and r.get("alpha") not in self.sent
+                and (r.get("fitness") or 0) >= 1 and (r.get("sharpe") or 0) >= 1.25
+                and r.get("checks") and not any(v == "FAIL" for v in r["checks"].values())]
+        recs.sort(key=lambda r: -(r.get("fitness") or 0))
+        n, ideas = 0, set()
+        for r in recs[:150]:
+            if n >= ORTHO_BACKLOG:
+                break
+            if (r.get("idea"), r.get("dataset")) in ideas:
+                continue
+            rep = self.repeat_of(r)
+            if rep and self.queue_ortho(r, rep[0]):
+                ideas.add((r.get("idea"), r.get("dataset")))
+                n += 1
+        log(f"ortho: {n} earlier good alphas queued again with the submitted alpha they copied removed")
 
     def near_submitted(self, fid: str | None) -> bool:
         """True if a submitted alpha uses this field or a sibling of it (2026-12-08: most copies this week
@@ -1160,7 +1216,7 @@ class Miner:
         if spec is None:
             return None
         k = spec["key"]
-        if k in self.inflight:
+        if k in self.inflight or self.crowded(spec):
             return None
         rec = self.tried.get(k)
         if rec is None:
@@ -1180,7 +1236,7 @@ class Miner:
                 return s
         for fam in self.fam_active.values():  # finish promising ideas first
             for s in fam["specs"]:
-                if s["key"] not in self.tried and s["key"] not in self.inflight:
+                if s["key"] not in self.tried and s["key"] not in self.inflight and not self.crowded(s):
                     return s
         while self.priority:
             s = self.resolve(self.priority.popleft())
@@ -1246,13 +1302,21 @@ class Miner:
             log(f"    {rec.get('template') or rec.get('idea', '')}: {rec['expr']}  "
                 f"(decay {rec['settings']['decay']}, {rec['settings']['neutralization']})", private=True)
         # open a tuning family before recording, so a hard stop cannot lose it
-        promising = (rec["kind"] in ("screen", "seed", "combo", "library", "pattern") and not rec.get("error")
+        if rec.get("kind") == "ortho" and "regression_neut" in (rec.get("error") or "") \
+                and "operator" in (rec.get("error") or ""):
+            self._bad_ops.add("regression_neut")
+            log("ortho: BRAIN does not allow regression_neut on this account; ortho retries stop")
+        promising = (rec["kind"] in ("screen", "seed", "combo", "library", "pattern", "ortho")
+                     and not rec.get("error")
                      and abs(rec.get("sharpe") or 0) >= SCREEN_SHARPE)
         if promising:
             rep_of = self.repeat_of(rec)
             if rep_of:
                 other, c = rep_of
-                log(f"[{sid}] {rec['alpha']}: repeats {other} (corr {c:.2f}); not tuned, moving on")
+                if self.queue_ortho(rec, other):
+                    log(f"[{sid}] {rec['alpha']}: repeats {other} (corr {c:.2f}); retrying with {other}'s part removed")
+                else:
+                    log(f"[{sid}] {rec['alpha']}: repeats {other} (corr {c:.2f}); not tuned, moving on")
                 self.fam_closed[rec["key"]] = "repeat"
             else:
                 self.open_family(rec)
@@ -1320,6 +1384,7 @@ class Miner:
         if fid in self.fam_active or fid in self.fam_closed:
             return
         specs = specs if specs is not None else self.tuning_variants(rec)
+        specs = [s for s in specs if not self.crowded(s)]
         for s in specs:
             s["family"] = fid
         self.fam_active[fid] = {
@@ -1375,12 +1440,7 @@ class Miner:
 
         cands = sorted((r for r in ok if self.gate1(r)), key=lambda r: -(r.get("fitness") or 0))[:GATE_TOP_N]
         if not cands:
-            if fam["kind"] == "tune" and stab >= MIN_STABILITY and self.repair_weight(ok, stab):
-                log(f"{tag}: strong but over-concentrated; repairing")
-                return "repairing"
-            if fam["kind"] in ("tune", "boost", "combo") and self.repair_size(ok, stab):
-                log(f"{tag}: strong but weak in large caps (sub-universe Sharpe); tilting to large caps")
-                return "size repair"
+            # 2026-12-09: concentration repair (285 simulations) and size repair (80) are off: none passed.
             if fam["kind"] == "tune" and self.boost_fitness(ok, stab, fam["id"]):
                 log(f"{tag}: Sharpe is there but Fitness is short; trying smoother versions")
                 return "boosting"
@@ -1820,9 +1880,16 @@ class Miner:
         self.refresh_submitted()  # needs the catalogue to map fields
         self.build_order()
         self.gen = self.candidates()
-        self.rescue_weight_failures()
+        self._bad_ops = self.bad_operators()
+        for fam in self.fam_active.values():  # 2026-12-09: drop pending work on the crowded ingredients
+            fam["specs"] = [s for s in fam["specs"] if s["key"] in self.tried or not self.crowded(s)]
         self.rescue_fitness_failures()
-        self.rescue_size_failures()
+        try:
+            self.queue_ortho_backlog()
+        except B.IdentityCheckRequired:
+            raise
+        except Exception as e:  # never let this stop the miner
+            log(f"ortho backlog skipped: {e}")
 
     def run(self) -> None:
         start = time.time()

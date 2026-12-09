@@ -17,6 +17,8 @@ import sys
 import tarfile
 from pathlib import Path
 
+import base64
+
 from cryptography.fernet import Fernet, InvalidToken
 
 ROOT = Path(__file__).resolve().parent
@@ -26,6 +28,18 @@ KEY_FILE = ROOT / ".miner_key"
 LIBRARY = ROOT / "ideas_library.enc"
 LIBRARY_SRC = ROOT / "library_src" / "ideas.json"
 LOG_KEEP_LINES = 5000
+# 2026-12-09 (user approved): the encrypted file is stored as raw bytes, not Fernet's base64 text. On 12-08
+# GitHub's push protection refused a save, most likely a false "secret" match inside the base64 text, and an
+# afternoon of progress was lost. The content and its encryption are unchanged; old text files still load.
+MAGIC = b"FRNB1\0"
+
+
+def _to_disk(token: bytes) -> bytes:
+    return MAGIC + base64.urlsafe_b64decode(token)
+
+
+def _from_disk(data: bytes) -> bytes:
+    return base64.urlsafe_b64encode(data[len(MAGIC):]) if data.startswith(MAGIC) else data
 
 
 def _key() -> bytes:
@@ -57,7 +71,7 @@ def pack() -> None:
                 tar.add(p, arcname=p.relative_to(ROOT).as_posix())
     token = f.encrypt(buf.getvalue())
     tmp = VAULT.with_suffix(".enc.tmp")
-    tmp.write_bytes(token)
+    tmp.write_bytes(_to_disk(token))
     os.replace(tmp, VAULT)
     print(f"packed miner/ -> {VAULT.name} ({len(token) // 1024} KB)")
 
@@ -68,7 +82,7 @@ def seal() -> None:
     if not LIBRARY_SRC.exists():
         sys.exit(f"nothing to seal: {LIBRARY_SRC} does not exist")
     ideas = json.loads(LIBRARY_SRC.read_text(encoding="utf-8"))  # validates the JSON
-    LIBRARY.write_bytes(Fernet(_key()).encrypt(json.dumps(ideas).encode("utf-8")))
+    LIBRARY.write_bytes(_to_disk(Fernet(_key()).encrypt(json.dumps(ideas).encode("utf-8"))))
     print(f"sealed {len(ideas)} ideas -> {LIBRARY.name}")
 
 
@@ -79,7 +93,7 @@ def load_library() -> list:
         if LIBRARY_SRC.exists():
             return json.loads(LIBRARY_SRC.read_text(encoding="utf-8"))
         if LIBRARY.exists():
-            return json.loads(Fernet(_key()).decrypt(LIBRARY.read_bytes()).decode("utf-8"))
+            return json.loads(Fernet(_key()).decrypt(_from_disk(LIBRARY.read_bytes())).decode("utf-8"))
     except (InvalidToken, ValueError, SystemExit):
         pass
     return []
@@ -91,7 +105,7 @@ def unpack() -> None:
         print("no miner_state.enc yet: starting with an empty miner/")
         return
     try:
-        data = Fernet(_key()).decrypt(VAULT.read_bytes())
+        data = Fernet(_key()).decrypt(_from_disk(VAULT.read_bytes()))
     except InvalidToken:
         sys.exit("cannot decrypt miner_state.enc: MINER_STATE_KEY is wrong")
     STATE_DIR.mkdir(exist_ok=True)
