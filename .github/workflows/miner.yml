@@ -115,6 +115,7 @@ jobs:
           fi
 
       - name: Save encrypted state
+        id: save
         if: always() && steps.restore.outcome == 'success'
         run: |
           python vault.py pack
@@ -128,6 +129,16 @@ jobs:
             sleep $((i * 5))
           done
           echo "::error::could not push the miner state"; exit 1
+
+      # 2026-12-09: on 12-08 GitHub refused a save ("push cannot contain secrets", most likely a false
+      # match inside the encrypted file) and an afternoon of progress was lost. Keep that file for 7 days.
+      - name: Keep the state as a download if the save failed
+        if: always() && steps.save.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: miner-state-${{ github.run_id }}
+          path: miner_state.enc
+          retention-days: 7
 
       - name: Notify failure
         if: failure()
