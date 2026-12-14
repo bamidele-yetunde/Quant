@@ -298,6 +298,13 @@ def spec_key(expr: str, settings: dict) -> str:
     return hashlib.sha1(raw.encode()).hexdigest()[:16]
 
 
+def too_long(expr: str) -> bool:
+    """BRAIN refuses more than 64 operators. Brackets + arithmetic signs, checked on 2026-12-14 against every
+    simulation on record: catches 34 of the 57 refused, never one that BRAIN accepted."""
+    n = expr.count("(") + len(re.findall(r"(?<=[\w)\s])\s*[-+*/]\s*(?=[\w(-])", expr))
+    return expr.count("(") > 60 or n > 64
+
+
 def make_spec(kind: str, expr: str, sid: str, decay: int, neut: str, trunc: float = 0.08, **meta) -> dict:
     sc = parse_scope(sid)
     settings = {"region": sc["region"], "universe": sc["universe"], "delay": sc["delay"],
@@ -1013,7 +1020,7 @@ class Miner:
             e = f"rank({signed(parts[0])})"
             for r in parts[1:]:
                 e = f"add({e}, rank({signed(r)}), filter=true)"
-            if e.count("(") > 60:
+            if too_long(e):
                 return None
             a = parts[0]
             return make_spec("combo", e, PRIMARY_SCOPE, max(r["settings"]["decay"] for r in parts),
@@ -1100,7 +1107,7 @@ class Miner:
             expr = f"regression_neut({e}, {code})"
         else:  # unproven on this account; if BRAIN refuses it, lean against the copied alpha instead
             expr = f"rank({e}) - 0.5 * rank({code})"
-        if expr.count("(") > 60:
+        if too_long(expr):
             return False
         s = rec["settings"]
         spec = make_spec("ortho", expr, rec["scope"], s["decay"], s["neutralization"], s.get("truncation", 0.08),
@@ -1192,7 +1199,7 @@ class Miner:
                     if x is None:
                         continue
                     expr = pat["template"].replace("{x}", x)
-                    if expr.count("(") > 60:
+                    if too_long(expr):
                         continue
                     picked += 1
                     yield make_spec("pattern", expr, sid, st.get("decay", 4),
