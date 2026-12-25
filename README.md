@@ -79,7 +79,8 @@ kept out of git; see below.
 | `notify.py` | Telegram alerts: winners the moment they're found, failed runs, a daily heartbeat. IDs and statistics only, never formulas. |
 | `vault.py` | Encrypts `miner/` into `miner_state.enc` and decrypts it back (`pack` / `unpack` / `newkey`). |
 | `miner_state.enc` | **The miner's memory, encrypted.** The only part of the results that is committed. |
-| `.github/workflows/miner.yml` | Runs the miner on GitHub's servers 08:00-20:00 Lagos: each run mines up to ~5.7 h, saves, then starts the next one until 20:00; GitHub's schedule starts the morning and restarts the chain if it breaks. It restores and saves the encrypted state. |
+| `.github/workflows/miner.yml` | Runs the miner on GitHub's servers 08:00-20:00 Lagos: each run mines up to ~5.7 h, saves, then starts the next one until 20:00. It restores and saves the encrypted state. See [Daily schedule](#daily-schedule) for how the morning start works. |
+| `kick_miner.ps1`, `install_morning_start.ps1` | Windows helpers: a scheduled task on the owner's PC that starts the cloud miner at 08:05 and 14:05 Lagos (and at logon) if no run is going. It never mines locally. |
 | `requirements.txt` | Python dependencies (`requests`, `cryptography`). |
 
 Working files, decrypted into `miner/` and never committed in plain form:
@@ -122,11 +123,13 @@ first (fewest existing alphas on BRAIN), so the search spreads over all the data
 other users rarely touch. Those fields are less likely to be correlated with existing alphas.
 
 **Search areas (scopes).** Every idea is screened in several region/delay/universe combinations, interleaved so
-all of them progress: `USA/D1/TOP3000`, `USA/D1/TOP1000` and `USA/D0/TOP3000` by default
-(`MINER_SCOPES`). TOP500 is no longer screened on its own: in the first 1,500 simulations it had the lowest yield. Smaller universes score more in the Challenge. Delay 0 is a separate pool of alphas with stricter
-cutoffs (Sharpe > 2, Fitness > 1.3). In addition, every alpha that passes on TOP3000 is automatically re-tried on
-TOP1000, TOP500, TOPSP500 and TOP200 (the last two came with the Silver level), and Telegram flags those versions with 📉. Each scope has its own field catalogue
-(`miner/fields*.json`), and tuning variants stay in their idea's scope.
+all of them progress. Since 2026-12-25 the repository variable `MINER_SCOPES` is `USA/1/TOP3000,USA/1/TOP1000`.
+TOP500 is no longer screened on its own: in the first 1,500 simulations it had the lowest yield. Delay 0
+(`USA/0/TOP3000`, stricter cutoffs: Sharpe > 2, Fitness > 1.3) was dropped on 2026-12-25: 2,200 simulations,
+none ever passed. Smaller universes score more in the Challenge. Every alpha that passes on TOP3000 is also
+re-tried on TOP1000 (`SUB_UNIVERSES`; TOP500/TOPSP500/TOP200 retries only produced copies of the parent), and
+Telegram flags those versions with 📉. Each scope has its own field catalogue (`miner/fields*.json`), and
+tuning variants stay in their idea's scope. The account is USA-only.
 
 **2. Stage 1: screening.** First come the **seed ideas**: about 50 signals taken from research, including the academic
 anomaly literature, WorldQuant's own *101 Formulaic Alphas* paper, BRAIN's documentation, and alphas the
@@ -147,7 +150,7 @@ simulations of that one shape its new finds kept failing SELF_CORRELATION agains
 | `volcorr` | 2 | `group_rank(ts_corr(x, volume, w), industry)` | Field moving with trading activity (added 2026-12-02) |
 | `rankchg` | 2 | `ts_delta(group_rank(x, industry), w)` | Change in the company's standing within its industry (added 2026-12-02) |
 | `riskadj` | 2 | `group_rank(group_rank(x, subindustry)/(ts_std_dev(returns, w) + 0.001), subindustry)` | Field level per unit of recent volatility (added 2026-12-02) |
-| `revcond` | 1 | `group_rank(x, industry) * group_rank(-ts_sum(returns, w), industry)` | Short-term reversal, stronger where the field is high (added 2026-12-02) |
+| `revcond` | 1 | `group_rank(x, industry) * group_rank(-ts_sum(returns, w), industry)` | Short-term reversal, stronger where the field is high (added 2026-12-02). **Off since 2026-12-09** (`CROWDED`): it only made copies of MPgrNRPn |
 | `zscore` | 3 | `ts_zscore(x, w)` | How unusual is today's `x` for this stock? |
 | `level` | 3 | `group_rank(x, subindustry)` | Is `x` high compared with direct competitors? |
 | `to_cap` | 3 | `group_rank(x/cap, subindustry)` | Fundamental/analyst value per dollar of market cap (a "yield") |
@@ -245,10 +248,13 @@ and maximum correlation, so you can see *why* it was accepted.
 
 These are honest estimates; the real numbers build up in `miner/tried.jsonl` over the first days.
 
-- **Throughput:** each simulation takes about 1–2 minutes on BRAIN's side, with 3 running in parallel. That's
-  roughly 80–100 simulations per hour of mining, around the clock in the cloud (about 2,000–2,400 a day).
-  Running 24/7 in the cloud, the cap is reached most days. Runs that start after the cap is used up exit
-  immediately and cost almost nothing.
+- **Throughput:** each simulation takes about 1–2 minutes on BRAIN's side, with 3 running in parallel (BRAIN's
+  limit for this account). That's roughly 80 simulations per hour of mining; with 12 hours a day, about
+  900–1,000 a day (measured 2026-12-15 to 12-24).
+- **Measured results (2026-12-15 to 12-24):** of ~950 simulations a day, ~10% reach Fitness 1, ~3% pass all of
+  BRAIN's tests and ~1.8 a day are distinct alphas sent to you. Most good alphas are lost to
+  LOW_SUB_UNIVERSE_SHARPE (6 in 10 of those with Fitness >= 1) and to copies of submitted alphas.
+  Submitted: 75 on 12-11, 99 on 12-24.
 - **Hit rate:** most raw screens fail. Typically only a few percent of fields reach |Sharpe| ≥ 1, and only a
   fraction of those survive all five gates. A realistic expectation is **somewhere between one winner every few
   days and a few per day**. It falls over time, because every alpha you submit makes it harder for new ones to
@@ -258,7 +264,7 @@ These are honest estimates; the real numbers build up in `miner/tried.jsonl` ove
 - **What it will *not* do:** guarantee out-of-sample performance (no one can), produce Spectacular alphas on
   demand, or submit for you. Submitting is permanent, so a human decides.
 - **The search space is finite:** with the current templates, a full pass over all ~4,000 fields is roughly
-  25,000 screens plus tuning, about 2–3 weeks running 24/7. When everything has been tried, the miner idles and
+  25,000 screens plus tuning, about 2–3 weeks at the original 24/7 pace (longer at 12 hours a day; the 2026-12-07 sweep gives every untested field one quick screen first). When everything has been tried, the miner idles and
   re-checks for new datasets every 6 hours. At that point the best upgrade is new templates in `TEMPLATES`.
 
 ## 6. Setup: running it in the cloud (GitHub Actions)
@@ -268,7 +274,8 @@ These are honest estimates; the real numbers build up in `miner/tried.jsonl` ove
    - `BRAIN_PASSWORD`: BRAIN password
    - `MINER_STATE_KEY`: the encryption key (`python vault.py newkey` creates one). **Keep a copy.** Without it
      the saved progress cannot be decrypted, and the miner would start its search from scratch.
-2. **Start it:** under *Actions → alpha-miner → Run workflow*. After that it runs by itself, every 6 hours, around the clock.
+2. **Start it:** under *Actions → alpha-miner → Run workflow*. After that it starts every morning by itself
+   (see [Daily schedule](#daily-schedule)) and mines until 20:00 Lagos.
 3. **Get notified on Telegram (recommended):** create a bot with **@BotFather** (`/newbot`), send your bot any
    message, then add two more secrets: `TELEGRAM_BOT_TOKEN` (from BotFather) and `TELEGRAM_CHAT_ID`
    (`python notify.py chats` prints it). You then get:
@@ -280,13 +287,25 @@ These are honest estimates; the real numbers build up in `miner/tried.jsonl` ove
 
    Winners are also posted as a GitHub issue at the end of each run, which GitHub emails to you.
 
-**Running 24/7.** GitHub limits a job to 6 hours, so each run mines for about 5.6 hours (`MINER_MINUTES`,
-default 335), saves its progress, and then **starts the next run itself**, so mining is continuous. The 6-hourly
-schedule is only a safety net that restarts the chain if it ever breaks (for example after a failed login).
-GitHub often starts scheduled runs late, which is why the chain doesn't rely on the schedule. To pause mining,
-set the repository variable `MINER_CHAIN` to `off` or disable the workflow under *Actions*. Public repositories
-get unlimited free Actions minutes. GitHub pauses scheduled workflows in a repository with no activity for 60 days. The miner's own commits count
-as activity, but if it ever stops, re-enable it under *Actions*.
+### Daily schedule
+Mining runs **08:00-20:00 Lagos only, never 24/7**: GitHub disabled the original 24/7 setup on 2026-11-24.
+GitHub limits a job to 6 hours, so each run mines up to ~5.7 hours, saves its progress, and then **starts the next
+run itself** while it is before 20:00 Lagos. A run that starts outside 08:00-20:00 does nothing.
+
+**Morning start.** GitHub's own schedule is best-effort and fired hours late on this repository (4 PM, 10 PM,
+1 AM...), so three starters exist; they can all run, because a start while a run is going only queues one
+follow-on run:
+1. **cron-job.org** (the owner's account, since 2026-12-15): calls GitHub's `workflow_dispatch` API at 08:00
+   Lagos with a fine-grained token (Actions: read and write, this repository only). Works with the PC off and
+   without Claude. Started every day since.
+2. **PC task** "Quant miner morning start" (`kick_miner.ps1`, installed by `install_morning_start.ps1`):
+   08:05 and 14:05 Lagos and at logon, if no run is going; log in `%LOCALAPPDATA%\quant_kick.log`.
+   Needs the PC on or asleep.
+3. **GitHub's schedule**: slots at :17 and :47 of every hour 07:00-19:00 Lagos, as a last resort.
+
+To pause mining, set the repository variable `MINER_CHAIN` to `off` or disable the workflow under *Actions*.
+Public repositories get unlimited free Actions minutes. GitHub pauses scheduled workflows in a repository with
+no activity for 60 days; the miner's own commits count as activity.
 
 **Identity check.** BRAIN sometimes asks for a one-off identity check when a login comes from a new location,
 such as GitHub's servers. If it does, the run fails with a message containing a link. Open it, complete the check,
@@ -357,19 +376,20 @@ work from different copies of the progress and overwrite each other. Disable the
 | Setting | Where | Default | Effect |
 |---|---|---|---|
 | `MINER_MINUTES` | env / repository variable | `0` locally (forever), `335` in Actions | Mine this long, then save and exit (and start the next run) |
-| `MINER_CHAIN` | repository variable | `on` | `off` stops the 24/7 chain of runs |
+| `MINER_CHAIN` | repository variable | `on` | `off` stops the day's chain of runs |
+| `MINER_DAILY_PICKS` | env / repository variable | `2` | Verified "📅 Today's submission" picks per day |
 | `MINER_TELEGRAM` | env / repository variable | `all` | `all` = every passing alpha; `distinct` = only new ideas and better versions |
 | `MINER_MAX_SIMS_PER_DAY` | env / repository variable | `600` locally, `5000` in Actions | Daily simulation cap (in the cloud it's effectively time-limited) |
 | `MIN_FITNESS`, `MIN_STABILITY`, `MAX_BAD_YEARS`, `MIN_RECENT_SHARPE`, `MAX_CORRELATION` | top of `miner.py` | 1.0, 0.34, 1, 0.5, 0.7 | Strictness of the gates |
 | `TEMPLATES`, `CATEGORY_SETTINGS`, `tune_decays`, `TRAP_FIELDS` | `miner.py` | see file | The idea space being searched |
 | Seed ideas | `miner/seeds.json` (encrypted) | ~50 researched signals | Tried before the generic templates |
-| `MINER_SCOPES` | env / repository variable | `USA/1/TOP3000,USA/1/TOP1000,USA/0/TOP3000` (repository variable set to `USA/1/TOP3000` on 2026-12-02 so new fields are screened ~4x faster; winners are still retried on TOP1000/TOP500/TOPSP500/TOP200) | Search areas (region/delay/universe), interleaved |
+| `MINER_SCOPES` | env / repository variable | repository variable `USA/1/TOP3000,USA/1/TOP1000` (since 2026-12-25; Delay 0 dropped) | Search areas (region/delay/universe), interleaved |
 
 ## 10. Limits, risks and rules
 
 - **BRAIN API rules:** WorldQuant permits programmatic access "when API communication is conducted with low
-  intensity". The miner never runs more than 3 simulations at once, but running 24/7 means roughly 4× the volume of the
-  original 600/day setting. If BRAIN ever complains or throttles, set `MINER_MAX_SIMS_PER_DAY` (e.g. `600`).
+  intensity". The miner never runs more than 3 simulations at once; 12 hours a day is roughly 1,000 simulations,
+  about 1.6× the original 600/day setting. If BRAIN ever complains or throttles, set `MINER_MAX_SIMS_PER_DAY` (e.g. `600`).
 - **GitHub Actions rules:** GitHub expects Actions to be used for the repository's own software. Here the workflow
   runs this repository's program. If GitHub ever objects, the same code runs unchanged on any small Linux server
   (e.g. Oracle Cloud *Always Free*): `pip install -r requirements.txt`, set the three environment variables, run
@@ -401,7 +421,7 @@ work from different copies of the progress and overwrite each other. Disable the
 - **Boost:** a tuned idea with Sharpe >= 1.25 whose Fitness stays between 0.6 and the minimum (turnover >= 15%)
   gets six smoother versions (decay-weighted, averaged, volume-gated, slower decay). Each run also boosts up
   to 30 earlier ideas that failed this way (327 on record), skipping copies of submitted alphas.
-- **Other regions:** `MINER_SCOPES` also lists EUR/1/TOP2500 and ASI/1/MINVOL1M. BRAIN compares an alpha with
+- **Other regions (superseded: the account is USA-only, see below):** `MINER_SCOPES` also listed EUR/1/TOP2500 and ASI/1/MINVOL1M. BRAIN compares an alpha with
   submitted alphas from its own region, and all submitted alphas so far are USA. Regions the account can't
   use simply fail to load and are skipped.
 - **Picks:** up to 2 a day (`MINER_DAILY_PICKS`), each re-checked with BRAIN (self-correlation
@@ -433,7 +453,7 @@ work from different copies of the progress and overwrite each other. Disable the
   another window, or call vs put, are skipped everywhere; they produced most of the week's copies.
 - **Regions:** Nike's account is USA-only (BRAIN: "Region EUR/ASI is not available", 2026-12-04).
 
-### Idea library (2026-12-03)
+### Idea library (2026-12-03; off since 2026-12-09: 324 simulations, none reached Fitness 1)
 Hypothesis-led ideas instead of only blind search. `library_src/ideas.json` (local, git-ignored) holds each
 idea's plain-English reason ("why"), formula, matching data fields (a pattern on field names), regions and
 per-region settings; `python vault.py seal` encrypts it to `ideas_library.enc`, which is committed. The miner
@@ -453,3 +473,27 @@ To add an idea: edit `library_src/ideas.json`, run `python vault.py seal`, commi
   Concentration repair stays (7 sent from 458 all-time).
 - The encrypted state is stored as raw bytes; GitHub's push protection refused a save on 12-08 (a false
   match in the base64 text). Old files still load. If a save fails anyway, the run keeps the file as a download.
+
+### 2026-12-09 to 2026-12-25
+- **Copy retries in practice:** BRAIN refused `regression_neut` on this account ("inaccessible or unknown
+  operator"), so retries use `rank(new) - 0.5 * rank(submitted)`. 2026-12-13 to 12-24: 870 simulations, 3 sent.
+- **64-operator limit:** formulas BRAIN would refuse for length are skipped before simulating (`too_long`:
+  brackets + arithmetic signs > 64; on the full history it catches 34 of 57 refused, never one BRAIN accepted).
+- **Delay 0 dropped** from `MINER_SCOPES` (2026-12-25): 2,200 simulations, none ever passed.
+- **Morning start** moved to cron-job.org plus the PC task (see [Daily schedule](#daily-schedule)); the Claude
+  cloud task that pushed to branch `kick` failed whenever the Claude account hit its weekly usage limit.
+- Rescuing LOW_SUB_UNIVERSE_SHARPE failures by re-testing them on TOP1000 was checked against the history
+  and not built: 0 of 8 such alphas passed there.
+
+## Original design (2026-11-21)
+The first version of this README (kept in git history, commit `c17377f`) described these settings, all
+changed since:
+
+| Then | Now |
+|---|---|
+| Workflow `.github/workflows/alpha-miner.yml`, mining **24/7** (4 runs of ~5.5 h a day, a 6-hourly schedule as safety net) | `miner.yml`, 08:00-20:00 Lagos only (GitHub disabled the 24/7 setup on 2026-11-24) |
+| Search areas `USA/D1/TOP3000`, `USA/D1/TOP1000`, `USA/D0/TOP3000`, `USA/D1/TOP500` | TOP500 dropped (lowest yield), Delay 0 dropped (never passed) |
+| Every TOP3000 winner retried on TOP1000, TOP500, TOPSP500 and TOP200 | TOP1000 only (the others gave copies) |
+| 10 templates in 3 passes: `revision`, `volnorm`, `recency` in pass 1; `zscore`, `level`, `to_cap` in pass 2; `tsrank` in pass 3 | 15 templates in 4 passes (table in section 3) |
+| Concentration repair: 3 forms (`ts_backfill(expr, 5)`, a 5% per-stock cap, both) | 6 forms, and failed families re-repaired each run |
+| Throughput ~2,000-2,400 simulations a day | ~900-1,000 a day (12 hours) |
