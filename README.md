@@ -485,6 +485,16 @@ To add an idea: edit `library_src/ideas.json`, run `python vault.py seal`, commi
 - Rescuing LOW_SUB_UNIVERSE_SHARPE failures by re-testing them on TOP1000 was checked against the history
   and not built: 0 of 8 such alphas passed there.
 
+### 2026-12-25: aligned with quant-miner
+The other account's bot (repo `quant-miner`, same original code, at least 2 submissions a day, same 12 hours)
+differs in four settings; this bot now uses its values:
+- **10% Sharpe rule** (`SHARPE_EDGE = 1.1`): an alpha correlated >= 0.7 with a submitted one still passes gate 4
+  if its Sharpe is 10% above that alpha's; BRAIN's official check decides. Before, every such alpha was dropped.
+- **Repeat cutoff** `REPEAT_CORR` 0.65 -> 0.75: promising screens are tuned unless they are very close copies
+  (0.65 dropped 189 in three days).
+- **Smaller-universe retries** of every TOP3000 winner: TOP2000, TOP1000, TOP500, TOPSP500, TOP200 (was TOP1000 only).
+- **Candidates per finished family** `GATE_TOP_N` 3 -> 4.
+
 ## Original design (2026-11-21)
 The first version of this README (kept in git history, commit `c17377f`) described these settings, all
 changed since:

@@ -43,8 +43,9 @@ MIN_STABILITY = 0.34       # gate 2: share of family variants with Sharpe >= SCR
 MAX_BAD_YEARS = 1          # gate 3: losing calendar years allowed
 MIN_RECENT_SHARPE = 0.5    # gate 3: Sharpe over the last 2 years
 MAX_CORRELATION = 0.7      # gate 4: daily-PnL correlation with submitted alphas
+SHARPE_EDGE = 1.1          # BRAIN still accepts a correlated alpha whose Sharpe is 10% higher (as quant-miner)
 SAME_IDEA_CORR = 0.6       # "same idea" / "near-copy" threshold for the Telegram headers
-REPEAT_CORR = 0.65         # a promising screen this close to a submitted/ready alpha is not tuned (2026-12-02)
+REPEAT_CORR = 0.75         # a promising screen this close to a submitted/ready alpha is not tuned (2026-12-02)
 RECHECK_HOURS = 2          # re-check the whole ready list this often (and right after you submit)
 # patterns (2026-12-08): the structure of every submitted alpha (it passed BRAIN) applied to fields from
 # data no submitted alpha uses: same proven shape, new signal, so not a copy.
@@ -77,7 +78,7 @@ FRESH_SINCE = os.environ.get("MINER_FRESH_SINCE", "").strip() or "2026-11-01"
 FRESH_MIN_SHARPE = 0.9
 FRESH_MIN_FITNESS = 0.35
 FRESH_PER_HOUR = 45
-GATE_TOP_N = 3             # best variants of a finished family that go through the gates
+GATE_TOP_N = 4             # best variants of a finished family that go through the gates
 CONCURRENCY = 3            # BRAIN's simulation concurrency limit
 MIN_COVERAGE = 0.30
 SPARSE_COVERAGE = 0.75     # below this a field gets ts_backfill
@@ -85,7 +86,8 @@ FIELDS_MAX_AGE_DAYS = 7
 IDLE_RECHECK_HOURS = 6
 STOP_MARGIN_MIN = 6        # stop starting simulations this long before the time limit
 LOG_KEEP_LINES = 5000
-SUB_UNIVERSES = ["TOP1000"]  # 2026-12-02: TOP500/TOPSP500/TOP200 retries only produced copies of the parent
+SUB_UNIVERSES = ["TOP2000", "TOP1000", "TOP500", "TOPSP500", "TOP200"]  # 2026-12-25: all five again, as quant-miner
+# (its TOP2000/TOP1000 versions become winners); 2026-12-02 had cut this to TOP1000 only
 SIGNAL_CHECKS = {"LOW_SHARPE", "LOW_FITNESS", "LOW_SUB_UNIVERSE_SHARPE", "LOW_2Y_SHARPE", "IS_LADDER_SHARPE"}
 PICK_REMINDER_HOUR_NY = 18
 PICK_PAIR_CORR = 0.5       # 2026-12-05: both daily picks are sent together, so they must differ from each other
@@ -788,7 +790,8 @@ class Miner:
             tokens = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", code))
             subs[a["id"]] = {"date": a.get("dateSubmitted"), "fields": sorted(tokens & known) if known else [],
                              "tokens": sorted(tokens), "code": code, "settings": a.get("settings") or {},
-                             "fitness": (a.get("is") or {}).get("fitness")}
+                             "fitness": (a.get("is") or {}).get("fitness"),
+                             "sharpe": (a.get("is") or {}).get("sharpe")}
         new = [i for i in subs if i not in self.submitted]
         self.submitted = subs
         self.submitted_fields = set().union(*(set(s["fields"]) for s in subs.values())) if subs else set()
@@ -1663,14 +1666,19 @@ class Miner:
             log(f"{aid}: rejected by gate 3, last-2-years Sharpe {recent:.2f}")
             return False
         # gate 4: correlation with submitted alphas
-        corr_sub, near_sub = 0.0, None
+        # 2026-12-25: a correlated alpha passes if its Sharpe is 10% above that submitted alpha's (BRAIN's rule,
+        # used by quant-miner); BRAIN's official check (gate 5) still has the final word.
+        corr_sub, near_sub, blocker = 0.0, None, None
         for sid in self.submitted:
             if sid in self.pnl:
                 c = pearson(daily, self.pnl[sid])
                 if c > corr_sub:
                     corr_sub, near_sub = c, sid
-        if corr_sub >= MAX_CORRELATION:
-            log(f"{aid}: rejected by gate 4, correlation {corr_sub:.2f} with submitted {near_sub}")
+                sub_sh = self.submitted[sid].get("sharpe")
+                if c >= MAX_CORRELATION and not (sub_sh and (r.get("sharpe") or 0) >= SHARPE_EDGE * sub_sh):
+                    blocker = blocker or (c, sid)
+        if blocker:
+            log(f"{aid}: rejected by gate 4, correlation {blocker[0]:.2f} with submitted {blocker[1]}")
             return False
         # gate 5: BRAIN's official pre-submission check
         fails = B.not_passing(self.brain.check(aid))
