@@ -494,6 +494,11 @@ differs in four settings; this bot now uses its values:
   (0.65 dropped 189 in three days).
 - **Smaller-universe retries** of every TOP3000 winner: TOP2000, TOP1000, TOP500, TOPSP500, TOP200 (was TOP1000 only).
 - **Candidates per finished family** `GATE_TOP_N` 3 -> 4.
+- **Templates:** six of quant-miner's shapes added (`revz`, `sizebucket`, `pricegap`, `calm`, `shortlong`,
+  `smooth`) and its order adopted (`recency`, `volgate`, `volnorm`, `revz`, `sizebucket` first; `avdiff`,
+  `detrend` to pass 2 and `pricecorr` to pass 3, which gave 0 sent alphas in ~4,300 screens here).
+  `sizebucket` ranks within size deciles, aimed at LOW_SUB_UNIVERSE_SHARPE.
+- Only the method is shared, never alphas: BRAIN allows one account per person and no sharing of alpha code.
 
 ## Original design (2026-11-21)
 The first version of this README (kept in git history, commit `c17377f`) described these settings, all

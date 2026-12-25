@@ -158,6 +158,37 @@ TEMPLATES = {
                "expr": "group_rank(ts_rank({x}, {w}), industry)"},
 }
 
+# 2026-12-25: search method taken from quant-miner (the other account's bot, same original code, >= 2 submissions
+# a day). Only its templates and their order, never its alphas: BRAIN allows one account per person and no
+# sharing of alpha code between accounts.
+TEMPLATES.update({
+    # how unusual this period's change is, against a year of changes (revision surprise)
+    "revz": {"pass": 1, "w": 22, "windows": [10, 44, 66],
+             "expr": "group_rank(ts_zscore(ts_delta({x}, {w}), 252), industry)"},
+    # ranked within size deciles: a signal must work for large and small companies alike, which is what
+    # LOW_SUB_UNIVERSE_SHARPE (6 in 10 of this bot's Fitness >= 1 alphas, 12-15..12-24) tests
+    "sizebucket": {"pass": 1, "w": 126, "windows": [66, 252, 504],
+                   "expr": 'group_rank(ts_zscore({x}, {w}), bucket(rank(cap), range="0.1,1,0.1"))'},
+    # the data improved but the price hasn't followed yet
+    "pricegap": {"pass": 2, "w": 126, "windows": [66, 252, 504],
+                 "expr": "group_rank(ts_rank({x}, {w}) - ts_rank(close, {w}), industry)"},
+    # trade only in calm markets, hold otherwise
+    "calm": {"pass": 2, "w": 126, "windows": [66, 252, 504],
+             "expr": "trade_when(ts_std_dev(returns, 20) < ts_std_dev(returns, 120), "
+                     "group_rank(ts_zscore({x}, {w}), industry), -1)"},
+    # short-term average against long-term average, in units of its own volatility
+    "shortlong": {"pass": 2, "w": 66, "windows": [44, 126, 252],
+                  "expr": "group_rank((ts_mean({x}, 5) - ts_mean({x}, {w}))/ts_std_dev({x}, {w}), subindustry)"},
+    # smoothed peer rank: low turnover, for fast data such as news and sentiment
+    "smooth": {"pass": 2, "w": 10, "windows": [5, 22, 44],
+               "expr": "ts_decay_linear(group_rank({x}, industry), {w})"},
+})
+# quant-miner's order: its most productive shapes first. Matches this bot's own record: avdiff, detrend and
+# pricecorr gave 0 sent alphas in ~4,300 screens, so they move back.
+for _name, _p in {"recency": 1, "volgate": 1, "volnorm": 1, "revision": 2, "detrend": 2, "avdiff": 2,
+                  "pricecorr": 3}.items():
+    TEMPLATES[_name]["pass"] = _p
+
 # category -> ([screen neutralization, alternative], screening decay)
 CATEGORY_SETTINGS = {
     "fundamental": (["SUBINDUSTRY", "INDUSTRY"], 2),
