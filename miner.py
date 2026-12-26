@@ -699,7 +699,20 @@ class Miner:
         if out is None:
             return
         back = [w for a, w in self._spares.items() if out.get(a) == [] and a not in self.submitted]
-        held_bad = [a for a, w in self._spares.items() if w.get("held") and out.get(a)]
+        # 2026-12-26: only a real FAIL retires a held-back alpha for good. ERROR/PENDING means BRAIN couldn't
+        # finish the check; such an alpha gets three tries (6X08GMaE passed after an ERROR on 12-25).
+        tries = self.state.setdefault("held_incomplete", {})
+        held_bad = []
+        for a, w in self._spares.items():
+            f = out.get(a)
+            if not (w.get("held") and f):
+                continue
+            if any(" FAIL" in x for x in f):
+                held_bad.append(a)
+            else:
+                tries[a] = tries.get(a, 0) + 1
+                if tries[a] >= 3:
+                    held_bad.append(a)
         if held_bad:
             self.state["held_failed"] = (self.state.get("held_failed", []) + held_bad)[-5000:]
         self._spares = {}
@@ -1705,8 +1718,17 @@ class Miner:
             return False
         # gate 5: BRAIN's official pre-submission check
         fails = B.not_passing(self.brain.check(aid))
+        for _ in range(2):  # 2026-12-26: ERROR/PENDING is BRAIN not finishing the check, not a failure: ask again
+            if not fails or any(" FAIL" in f for f in fails):
+                break
+            log(f"{aid}: official check incomplete ({'; '.join(fails)}); asking again")
+            time.sleep(60)
+            fails = B.not_passing(self.brain.check(aid))
         if fails:
-            log(f"{aid}: rejected by gate 5 (official check): {'; '.join(fails)}")
+            if any(" FAIL" in f for f in fails):
+                log(f"{aid}: rejected by gate 5 (official check): {'; '.join(fails)}")
+            else:  # still unfinished: not thrown away; the start-of-run re-check of held-back alphas retries it
+                log(f"{aid}: official check still incomplete ({'; '.join(fails)}); kept for the next re-check")
             return False
 
         # passed everything: how does it relate to what was already sent?
