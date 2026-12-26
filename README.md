@@ -498,6 +498,11 @@ differs in four settings; this bot now uses its values:
   `smooth`) and its order adopted (`recency`, `volgate`, `volnorm`, `revz`, `sizebucket` first; `avdiff`,
   `detrend` to pass 2 and `pricecorr` to pass 3, which gave 0 sent alphas in ~4,300 screens here).
   `sizebucket` ranks within size deciles, aimed at LOW_SUB_UNIVERSE_SHARPE.
+- **Undone 2026-12-26:** `revz` and `sizebucket` removed and the old pass order restored. In their first day they
+  took 664 of 998 simulations; about 60% came out CONCENTRATED_WEIGHT (this bot's sparse new fields ranked in
+  small groups) and none passed. Moving `pricecorr`/`detrend` back had also cut the supply of new combo signals
+  (they gave 2-4 a day, 12-21..12-25), and combos are where most sent alphas come from. 0 sent since the change.
+  `pricegap`, `calm`, `shortlong` and `smooth` stay in pass 2.
 - Only the method is shared, never alphas: BRAIN allows one account per person and no sharing of alpha code.
 
 ## Original design (2026-11-21)
