@@ -162,13 +162,6 @@ TEMPLATES = {
 # a day). Only its templates and their order, never its alphas: BRAIN allows one account per person and no
 # sharing of alpha code between accounts.
 TEMPLATES.update({
-    # how unusual this period's change is, against a year of changes (revision surprise)
-    "revz": {"pass": 1, "w": 22, "windows": [10, 44, 66],
-             "expr": "group_rank(ts_zscore(ts_delta({x}, {w}), 252), industry)"},
-    # ranked within size deciles: a signal must work for large and small companies alike, which is what
-    # LOW_SUB_UNIVERSE_SHARPE (6 in 10 of this bot's Fitness >= 1 alphas, 12-15..12-24) tests
-    "sizebucket": {"pass": 1, "w": 126, "windows": [66, 252, 504],
-                   "expr": 'group_rank(ts_zscore({x}, {w}), bucket(rank(cap), range="0.1,1,0.1"))'},
     # the data improved but the price hasn't followed yet
     "pricegap": {"pass": 2, "w": 126, "windows": [66, 252, 504],
                  "expr": "group_rank(ts_rank({x}, {w}) - ts_rank(close, {w}), industry)"},
@@ -183,11 +176,10 @@ TEMPLATES.update({
     "smooth": {"pass": 2, "w": 10, "windows": [5, 22, 44],
                "expr": "ts_decay_linear(group_rank({x}, industry), {w})"},
 })
-# quant-miner's order: its most productive shapes first. Matches this bot's own record: avdiff, detrend and
-# pricecorr gave 0 sent alphas in ~4,300 screens, so they move back.
-for _name, _p in {"recency": 1, "volgate": 1, "volnorm": 1, "revision": 2, "detrend": 2, "avdiff": 2,
-                  "pricecorr": 3}.items():
-    TEMPLATES[_name]["pass"] = _p
+# 2026-12-26: revz and sizebucket removed and the old pass order restored. In their first day they took 664 of
+# 998 simulations, ~60% came out over-concentrated (sparse fields ranked in small groups) and none passed;
+# meanwhile pricecorr/detrend, moved back, had been the source of new combo signals (2-4 a day, 12-21..12-25),
+# which is where most sent alphas come from. The four other templates stay in pass 2.
 
 # category -> ([screen neutralization, alternative], screening decay)
 CATEGORY_SETTINGS = {
