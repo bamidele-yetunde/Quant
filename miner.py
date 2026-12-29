@@ -18,6 +18,7 @@ import math
 import os
 import re
 import sys
+import queue
 import threading
 import time
 import traceback
@@ -52,7 +53,7 @@ RECHECK_HOURS = 2          # re-check the whole ready list this often (and right
 PATTERN_FIELDS = 6         # new fields tried per pattern per run
 PATTERN_MIN_COVERAGE = 0.5
 PATTERN_BASE = {"close", "open", "high", "low", "vwap", "volume", "returns", "cap", "adv20", "sharesout"}
-SPARES_MAX = 150           # earlier winners re-checked at the start of each run
+SPARES_MAX = 60            # earlier winners re-checked at the start of each run (150 -> 60 on 2026-12-29)
 # held-back alphas (2026-12-07): 753 alphas passed every BRAIN performance test but were stopped by the
 # bot's own stricter gates (stability, losing years, its correlation estimate). One of them, YPlO3m1A, was
 # submitted fine. BRAIN's check now decides: HELD_BATCH of them per re-check, best first, one per family.
@@ -429,6 +430,7 @@ class Miner:
         self._bad_ops: set = set()  # alphas already re-checked this run
         self._recheck_thread: threading.Thread | None = None
         self._recheck_done: dict[str, list[str]] | None = None
+        self._recheck_q: queue.Queue = queue.Queue()  # 2026-12-29: (alpha, not-passing list) as each check ends
         self.last_recheck = 0.0
         self._spares_checked = False
         self._spares: dict[str, dict] = {}
@@ -650,7 +652,9 @@ class Miner:
             fam = r.get("family") or a
             if fam not in best or (r.get("fitness") or 0) > (best[fam].get("fitness") or 0):
                 best[fam] = r
-        picks = sorted(best.values(), key=lambda r: -(r.get("fitness") or 0))[:HELD_BATCH]
+        # 2026-12-29: newest first. Fresh alphas (e.g. kept after an unfinished check) are the likeliest to pass;
+        # old ones were re-offered every run and kept the batch full.
+        picks = sorted(best.values(), key=lambda r: str(r.get("ts", "")), reverse=True)[:HELD_BATCH]
         return [{"id": r["alpha"], "key": r["key"], "family": r.get("family"), "idea": r.get("idea"),
                  "kind": r.get("kind"), "scope": r["scope"], "settings": r["settings"], "expr": r["expr"],
                  "sharpe": r.get("sharpe"), "fitness": r.get("fitness"), "turnover": r.get("turnover"),
@@ -677,26 +681,39 @@ class Miner:
             log(f"re-checking {len(spares)} earlier winners that were set aside; some may pass again")
         ids = [w["id"] for w in self.ready] + list(self._spares)
 
+        # 2026-12-29: each result is handed over as soon as it is in. The whole batch used to be handed over at
+        # the end; ~126 checks of minutes each never finished inside a run, so from 11-30 to 12-28 no re-check
+        # result was ever used (no alpha came back, no stale ready alpha was dropped).
+        q = self._recheck_q
+
         def job() -> None:
-            out: dict[str, list[str]] = {}
+            n_ok = n_bad = 0
             for aid in ids:
                 try:
-                    checks = self.brain.check(aid, max_wait=600)
+                    checks = self.brain.check(aid, max_wait=300)
                 except Exception as e:  # unknown for now; keep it
                     log(f"re-check of {aid} unavailable: {e}")
                     continue
                 if not checks:
                     continue
-                out[aid] = B.not_passing(checks)
-            self._recheck_done = out
+                f = B.not_passing(checks)
+                n_ok, n_bad = n_ok + (not f), n_bad + bool(f)
+                q.put((aid, f))
+            log(f"re-check finished: {n_ok} pass, {n_bad} don't, of {len(ids)}")
 
         self._recheck_thread = threading.Thread(target=job, daemon=True)
         self._recheck_thread.start()
 
     def poll_recheck(self) -> None:
         """Main thread: drop ready alphas that now fail, then send the list that can be submitted."""
-        out, self._recheck_done = self._recheck_done, None
-        if out is None:
+        out: dict[str, list[str]] = {}
+        while True:
+            try:
+                a, f = self._recheck_q.get_nowait()
+            except queue.Empty:
+                break
+            out[a] = f
+        if not out:
             return
         back = [w for a, w in self._spares.items() if out.get(a) == [] and a not in self.submitted]
         # 2026-12-26: only a real FAIL retires a held-back alpha for good. ERROR/PENDING means BRAIN couldn't
@@ -715,7 +732,8 @@ class Miner:
                     held_bad.append(a)
         if held_bad:
             self.state["held_failed"] = (self.state.get("held_failed", []) + held_bad)[-5000:]
-        self._spares = {}
+        for a in out:  # results not in yet keep their spare entry
+            self._spares.pop(a, None)
         if back:
             for w in back:
                 w["relation"] = f"♻️ Passes again ({w.get('relation') or 'earlier winner'})"
@@ -726,6 +744,8 @@ class Miner:
                 self.pick["last_try"] = 0  # choose today's picks on the next pass instead of within the hour
                 self.last_hourly = 0.0
         out = {a: f for a, f in out.items() if a in {w["id"] for w in self.ready}}
+        if not out:  # only spares in this batch of results
+            return
         drop = {a for a, f in out.items() if f}
         for a in sorted(drop):
             log(f"{a} now fails: {'; '.join(out[a])}; dropped from the ready list")
