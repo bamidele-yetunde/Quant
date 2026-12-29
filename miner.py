@@ -1989,6 +1989,11 @@ class Miner:
             f"{'%d min' % MINER_MINUTES if deadline else 'no time limit'}; {len(self.tried)} simulations on record, "
             f"{len(self.fam_active)} families open, {len(self.ready)} ready")
         self.login()
+        try:  # 2026-12-29: which BRAIN features this account has (is MULTI_SIMULATION among them?)
+            perms = self.brain.get_json("/authentication").get("permissions")
+            log(f"account permissions: {perms}")
+        except Exception as e:
+            log(f"account permissions unavailable: {e}")
         self.start_search()
         self.hourly(force=True)
         pool = ThreadPoolExecutor(CONCURRENCY)
